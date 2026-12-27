@@ -36,6 +36,22 @@ function unwrapVideoObject(candidate: unknown): UnknownRecord | null {
   if (isRecord(candidate._metadataObject) && isRecord(candidate._metadataObject.video)) {
     return candidate._metadataObject.video;
   }
+  if (isRecord(candidate._metadata) && isRecord(candidate._metadata.video)) {
+    return candidate._metadata.video;
+  }
+  if (isRecord(candidate.metadata) && isRecord(candidate.metadata.video)) {
+    return candidate.metadata.video;
+  }
+  if (typeof candidate.getVideo === 'function') {
+    try {
+      const result = (candidate.getVideo as () => unknown)();
+      if (isRecord(result)) {
+        return result;
+      }
+    } catch {
+      // Ignore accessor failures on Netflix player wrappers
+    }
+  }
   if (isRecord(candidate.video)) {
     return candidate.video;
   }

@@ -11,6 +11,19 @@ import { NetflixSubtitleAdapter } from '../../adapters/netflix/subtitleAdapter';
 import { PracticeController } from '../../application/practiceController';
 import { DEFAULT_SETTINGS, type EpisodeRef, type Settings } from '../../domain/models';
 
+function isExtensionContextValid(): boolean {
+  try {
+    return typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
+  } catch {
+    return false;
+  }
+}
+
+function isContextInvalidatedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /extension context invalidated/i.test(message);
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
@@ -54,6 +67,9 @@ function mapKeyEventToCommand(event: KeyboardEvent): PracticeCommand | null {
 }
 
 async function fetchInitialSettings(): Promise<Settings> {
+  if (!isExtensionContextValid()) {
+    return { ...DEFAULT_SETTINGS };
+  }
   try {
     const response = (await chrome.runtime.sendMessage({
       type: 'GET_SETTINGS',
@@ -62,7 +78,7 @@ async function fetchInitialSettings(): Promise<Settings> {
       return response.settings;
     }
   } catch {
-    // Fall back to defaults if service worker is waking up
+    // Fall back to defaults if service worker is waking up or context was invalidated
   }
   return { ...DEFAULT_SETTINGS };
 }
@@ -88,17 +104,64 @@ function executeCommand(controller: PracticeController, command: PracticeCommand
 }
 
 async function startContentScript(): Promise<void> {
+  if (!isExtensionContextValid()) {
+    return;
+  }
+
   const initialSettings = await fetchInitialSettings();
+  if (!isExtensionContextValid()) {
+    return;
+  }
 
   const player = new NetflixPlayerAdapter();
   const subtitles = new NetflixSubtitleAdapter();
   const detector = new NetflixEpisodeDetector();
   const controller = new PracticeController(player, subtitles, initialSettings);
 
+  let disposed = false;
   let activeRequestToken = 0;
   let lastLoadedEpisodeId: string | null = null;
   let lastVideoId: string | null = null;
   let manualSelectionVideoId: string | null = null;
+  const retryTimers: number[] = [];
+
+  const handleKeyDown = (event: KeyboardEvent): void => {
+    if (disposed || !isExtensionContextValid()) {
+      disposeAll();
+      return;
+    }
+    if (!controller.getSettings().practiceEnabled) {
+      return;
+    }
+    if (isEditableTarget(event.target)) {
+      return;
+    }
+
+    const command = mapKeyEventToCommand(event);
+    if (!command) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    executeCommand(controller, command);
+  };
+
+  const disposeAll = (): void => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    for (const timer of retryTimers) {
+      window.clearTimeout(timer);
+    }
+    retryTimers.length = 0;
+    window.removeEventListener('keydown', handleKeyDown, true);
+    detector.dispose();
+    player.dispose();
+    subtitles.dispose();
+    controller.dispose();
+  };
 
   const getCurrentVideoId = (): string | null => {
     const match = window.location.pathname.match(/\/watch\/(\d+)/);
@@ -106,6 +169,11 @@ async function startContentScript(): Promise<void> {
   };
 
   const loadEpisode = async (episode: EpisodeRef | null, season: number, epNum: number) => {
+    if (disposed || !isExtensionContextValid()) {
+      disposeAll();
+      return;
+    }
+
     activeRequestToken += 1;
     const token = activeRequestToken;
     controller.setEpisodeLoading(episode);
@@ -117,7 +185,7 @@ async function startContentScript(): Promise<void> {
         episode: epNum,
       } satisfies ExtensionMessage)) as LoadEpisodeResponse | undefined;
 
-      if (token !== activeRequestToken) {
+      if (disposed || token !== activeRequestToken) {
         return;
       }
 
@@ -135,6 +203,10 @@ async function startContentScript(): Promise<void> {
       controller.setEpisodeData(response.episode, response.lines);
       detector.requestMetadata();
     } catch (error) {
+      if (isContextInvalidatedError(error) || !isExtensionContextValid()) {
+        disposeAll();
+        return;
+      }
       if (token !== activeRequestToken) {
         return;
       }
@@ -143,13 +215,31 @@ async function startContentScript(): Promise<void> {
   };
 
   controller.subscribe((snapshot) => {
+    if (disposed || !isExtensionContextValid()) {
+      disposeAll();
+      return;
+    }
     const message: ExtensionMessage = { type: 'STATE_SNAPSHOT', snapshot };
-    chrome.runtime.sendMessage(message).catch(() => {
-      // Side Panel may be closed; ignore missing receiver error
-    });
+    try {
+      chrome.runtime.sendMessage(message).catch((error: unknown) => {
+        if (isContextInvalidatedError(error) || !isExtensionContextValid()) {
+          disposeAll();
+        }
+        // Side Panel may be closed; ignore missing receiver error
+      });
+    } catch (error) {
+      if (isContextInvalidatedError(error) || !isExtensionContextValid()) {
+        disposeAll();
+      }
+    }
   });
 
   detector.subscribe((result) => {
+    if (disposed || !isExtensionContextValid()) {
+      disposeAll();
+      return;
+    }
+
     if (result.kind === 'not_friends') {
       const currentVideoId = getCurrentVideoId();
       if (currentVideoId !== null && currentVideoId === manualSelectionVideoId) {
@@ -177,29 +267,13 @@ async function startContentScript(): Promise<void> {
     }
   });
 
-  window.addEventListener(
-    'keydown',
-    (event: KeyboardEvent) => {
-      if (!controller.getSettings().practiceEnabled) {
-        return;
-      }
-      if (isEditableTarget(event.target)) {
-        return;
-      }
-
-      const command = mapKeyEventToCommand(event);
-      if (!command) {
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      executeCommand(controller, command);
-    },
-    true,
-  );
+  window.addEventListener('keydown', handleKeyDown, true);
 
   chrome.runtime.onMessage.addListener((rawMessage: unknown, _sender, sendResponse) => {
+    if (disposed || !isExtensionContextValid()) {
+      disposeAll();
+      return false;
+    }
     if (!isExtensionMessage(rawMessage)) {
       return false;
     }
@@ -219,7 +293,9 @@ async function startContentScript(): Promise<void> {
         void (async () => {
           manualSelectionVideoId = getCurrentVideoId();
           await loadEpisode(null, rawMessage.season, rawMessage.episode);
-          sendResponse({ ok: true, snapshot: controller.getSnapshot() });
+          if (!disposed) {
+            sendResponse({ ok: true, snapshot: controller.getSnapshot() });
+          }
         })();
         return true;
 
@@ -234,8 +310,8 @@ async function startContentScript(): Promise<void> {
 
   // Trigger early metadata checks while Netflix's player finishes booting
   detector.requestMetadata();
-  window.setTimeout(() => detector.requestMetadata(), 300);
-  window.setTimeout(() => detector.requestMetadata(), 1000);
+  retryTimers.push(window.setTimeout(() => !disposed && detector.requestMetadata(), 300));
+  retryTimers.push(window.setTimeout(() => !disposed && detector.requestMetadata(), 1000));
 }
 
 void startContentScript();

@@ -69,6 +69,32 @@ describe('netflixMetadataParser', () => {
       episode: 1,
       episodeTitle: 'The One Where Monica Gets a Roommate',
     });
+
+    const withUnderscoreMetadata = {
+      '70273997': {
+        _metadata: METADATA_JSON,
+      },
+    };
+    expect(extractEpisodeFromVideoMetadata(withUnderscoreMetadata, '70273997')).toEqual({
+      videoId: '70273997',
+      showTitle: 'Friends',
+      season: 1,
+      episode: 1,
+      episodeTitle: 'The One Where Monica Gets a Roommate',
+    });
+
+    const withGetVideo = {
+      '70274021': {
+        getVideo: () => METADATA_JSON.video,
+      },
+    };
+    expect(extractEpisodeFromVideoMetadata(withGetVideo, '70274021')).toEqual({
+      videoId: '70274021',
+      showTitle: 'Friends',
+      season: 2,
+      episode: 7,
+      episodeTitle: 'The One Where Ross Finds Out',
+    });
   });
 
   it('handles non-Friends shows and malformed/missing inputs safely', () => {

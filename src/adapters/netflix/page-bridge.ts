@@ -277,6 +277,22 @@ if (!win.__crazyForSubsBridgeInstalled) {
     });
   };
 
+  const cacheMetadataObject = (parsed: unknown): void => {
+    const indexed = indexAllEpisodesFromMetadata(parsed);
+    if (indexed.length === 0) {
+      return;
+    }
+
+    for (const entry of indexed) {
+      cachedMetadataByVideoId.set(entry.videoId, entry);
+    }
+
+    const currentVideoId = getVideoIdFromUrl();
+    if (currentVideoId && cachedMetadataByVideoId.has(currentVideoId)) {
+      emitMetadataAndStatus();
+    }
+  };
+
   const inspectPotentialMetadataJson = (text: string, url: string): void => {
     if (!text || text.length < 40) {
       return;
@@ -294,19 +310,7 @@ if (!win.__crazyForSubsBridgeInstalled) {
       return;
     }
 
-    const indexed = indexAllEpisodesFromMetadata(parsed);
-    if (indexed.length === 0) {
-      return;
-    }
-
-    for (const entry of indexed) {
-      cachedMetadataByVideoId.set(entry.videoId, entry);
-    }
-
-    const currentVideoId = getVideoIdFromUrl();
-    if (currentVideoId && cachedMetadataByVideoId.has(currentVideoId)) {
-      emitMetadataAndStatus();
-    }
+    cacheMetadataObject(parsed);
   };
 
   const inspectPotentialTtml = (text: string, url: string): void => {
@@ -400,6 +404,10 @@ if (!win.__crazyForSubsBridgeInstalled) {
     this.addEventListener('load', () => {
       try {
         const url = this.__cfsUrl ?? '';
+        if (this.responseType === 'json' && this.response) {
+          cacheMetadataObject(this.response);
+          return;
+        }
         if (this.responseType === '' || this.responseType === 'text') {
           inspectPotentialTtml(this.responseText, url);
           inspectPotentialMetadataJson(this.responseText, url);
