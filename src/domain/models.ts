@@ -91,6 +91,7 @@ export interface PracticeSnapshot {
   currentFragmentIndex: number;
   currentFragment: PracticeFragment | null;
   displayLines: TranscriptLine[];
+  activeDisplayLines: TranscriptLine[];
   isRevealed: boolean;
   isPaused: boolean;
   isFullTrackLoaded: boolean;

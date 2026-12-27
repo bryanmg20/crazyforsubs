@@ -33,6 +33,7 @@ export class PracticeController {
   private rawCues: SubtitleCue[] = [];
   private fragments: PracticeFragment[] = [];
   private currentFragmentIndex = -1;
+  private activeFragmentIndices: number[] = [];
   private isRevealed = false;
   private isPaused = true;
   private isFullTrackLoaded = false;
@@ -91,6 +92,7 @@ export class PracticeController {
   getSnapshot(): PracticeSnapshot {
     const currentFragment = this.getCurrentFragment();
     const displayLines = this.resolveDisplayLines(currentFragment);
+    const activeDisplayLines = this.resolveActiveDisplayLines();
     const isRevealed =
       this.settings.mode === 'watch'
         ? true
@@ -114,6 +116,7 @@ export class PracticeController {
         : this.liveHistoryCursor,
       currentFragment,
       displayLines,
+      activeDisplayLines,
       isRevealed,
       isPaused: this.isPaused,
       isFullTrackLoaded: this.isFullTrackLoaded,
@@ -161,9 +164,11 @@ export class PracticeController {
     this.rawCues = [];
     this.fragments = [];
     this.currentFragmentIndex = -1;
+    this.activeFragmentIndices = [];
     this.liveHistory = [];
     this.liveHistoryCursor = -1;
     this.isFullTrackLoaded = false;
+    this.isFragmentActiveNow = false;
     this.status = 'not_friends';
     this.errorMessage = null;
     this.emit();
@@ -179,6 +184,7 @@ export class PracticeController {
     this.rawCues = [];
     this.fragments = [];
     this.currentFragmentIndex = -1;
+    this.activeFragmentIndices = [];
     this.isFullTrackLoaded = false;
     this.isFragmentActiveNow = false;
     this.liveHistory = [];
@@ -510,19 +516,10 @@ export class PracticeController {
     }
 
     const changed = this.syncCurrentFragmentToTime(timeMs);
-    const activeFrag = this.fragments[this.currentFragmentIndex] ?? null;
-    const nextFrag = this.fragments[this.currentFragmentIndex + 1] ?? null;
-    const activeWindowTail =
-      this.settings.mode === 'watch' ? 150 : Math.max(250, this.settings.endBufferMs);
-    const activeEnd = activeFrag
-      ? nextFrag
-        ? Math.min(activeFrag.endTime + activeWindowTail, nextFrag.startTime)
-        : activeFrag.endTime + activeWindowTail
-      : 0;
-    const activeNow =
-      activeFrag !== null &&
-      timeMs >= activeFrag.startTime &&
-      timeMs <= activeEnd;
+    const nextActiveIndices = this.computeActiveFragmentIndices(timeMs);
+    const activeIndicesChanged = !this.arraysEqual(this.activeFragmentIndices, nextActiveIndices);
+    this.activeFragmentIndices = nextActiveIndices;
+    const activeNow = nextActiveIndices.length > 0;
     const activeChanged = activeNow !== this.isFragmentActiveNow;
     this.isFragmentActiveNow = activeNow;
 
@@ -531,9 +528,95 @@ export class PracticeController {
         this.isRevealed = false;
       }
     }
-    if (changed || activeChanged) {
+    if (changed || activeIndicesChanged || activeChanged) {
       this.emit();
     }
+  }
+
+  private arraysEqual(a: readonly number[], b: readonly number[]): boolean {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private computeActiveFragmentIndices(timeMs: number): number[] {
+    if (this.fragments.length === 0) {
+      return [];
+    }
+
+    // Collect every fragment strictly overlapping timeMs so simultaneous
+    // speakers and longer background sentences never disappear early.
+    const overlapping: number[] = [];
+    for (let i = 0; i < this.fragments.length; i += 1) {
+      const frag = this.fragments[i];
+      if (frag.startTime > timeMs) {
+        break;
+      }
+      if (timeMs <= frag.endTime) {
+        overlapping.push(i);
+      }
+    }
+
+    if (overlapping.length > 0) {
+      return overlapping;
+    }
+
+    // Outside strict overlap intervals, allow a brief grace tail on the latest
+    // started fragment only while the next fragment has not started yet.
+    const idx = this.currentFragmentIndex;
+    const activeFrag = idx >= 0 ? this.fragments[idx] : null;
+    if (!activeFrag) {
+      return [];
+    }
+    const nextFrag = this.fragments[idx + 1] ?? null;
+    const graceMs =
+      this.settings.mode === 'watch' ? 150 : Math.max(250, this.settings.endBufferMs);
+    const tailEnd = nextFrag
+      ? Math.min(activeFrag.endTime + graceMs, nextFrag.startTime)
+      : activeFrag.endTime + graceMs;
+
+    if (timeMs >= activeFrag.startTime && timeMs <= tailEnd) {
+      return [idx];
+    }
+    return [];
+  }
+
+  private resolveActiveDisplayLines(): TranscriptLine[] {
+    if (!this.isFullTrackLoaded) {
+      return this.isFragmentActiveNow ? this.resolveDisplayLines(this.getCurrentFragment()) : [];
+    }
+
+    if (this.activeFragmentIndices.length === 0) {
+      return [];
+    }
+
+    const result: TranscriptLine[] = [];
+    const seenLineIndices = new Set<number>();
+
+    for (const fragIndex of this.activeFragmentIndices) {
+      const frag = this.fragments[fragIndex];
+      if (!frag) {
+        continue;
+      }
+      const lines = this.resolveDisplayLines(frag);
+      for (const line of lines) {
+        if (line.index >= 0) {
+          if (seenLineIndices.has(line.index)) {
+            continue;
+          }
+          seenLineIndices.add(line.index);
+        }
+        result.push(line);
+      }
+    }
+
+    return result;
   }
 
   private syncCurrentFragmentToTime(timeMs: number): boolean {

@@ -102,4 +102,24 @@ describe('groupCuesIntoFragments', () => {
     expect(fragments[0]?.netflixText).toBe('First very long clause');
     expect(fragments[1]?.netflixText).toBe('and a second long clause.');
   });
+
+  it('keeps genuinely overlapping dual-speaker cues as separate fragments', () => {
+    const cues: SubtitleCue[] = [
+      { startTime: 1000, endTime: 4000, text: 'My eye is a 100% better' },
+      { startTime: 1500, endTime: 2500, text: 'Really?' },
+    ];
+
+    const fragments = groupCuesIntoFragments(cues);
+    expect(fragments).toHaveLength(2);
+    expect(fragments[0]).toMatchObject({
+      startTime: 1000,
+      endTime: 4000,
+      netflixText: 'My eye is a 100% better',
+    });
+    expect(fragments[1]).toMatchObject({
+      startTime: 1500,
+      endTime: 2500,
+      netflixText: 'Really?',
+    });
+  });
 });

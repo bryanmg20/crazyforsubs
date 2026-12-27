@@ -1,6 +1,7 @@
 import type { PracticeFragment, SubtitleCue } from './models';
 
 export const MAX_SILENCE_GAP_MS = 1200;
+export const OVERLAP_SPLIT_THRESHOLD_MS = -150;
 export const MAX_CUES_PER_FRAGMENT = 4;
 export const MAX_FRAGMENT_DURATION_MS = 12000;
 
@@ -119,6 +120,7 @@ export function groupCuesIntoFragments(cues: readonly SubtitleCue[]): PracticeFr
 
       if (
         gapMs > MAX_SILENCE_GAP_MS ||
+        gapMs < OVERLAP_SPLIT_THRESHOLD_MS ||
         startsWithSpeakerDash(cue.text) ||
         buffer.length >= MAX_CUES_PER_FRAGMENT ||
         nextDurationMs > MAX_FRAGMENT_DURATION_MS

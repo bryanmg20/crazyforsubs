@@ -1,4 +1,4 @@
-import type { PracticeSnapshot } from '../../domain/models';
+import type { PracticeSnapshot, TranscriptLine } from '../../domain/models';
 
 const OVERLAY_HOST_ID = 'crazyforsubs-video-overlay';
 
@@ -50,28 +50,48 @@ const OVERLAY_CSS = `
 }
 `;
 
-export function shouldShowOverlay(snapshot: PracticeSnapshot): boolean {
-  const { settings, currentFragment, displayLines, isRevealed, isPaused, isFragmentActiveNow } =
-    snapshot;
+export function selectOverlayLines(snapshot: PracticeSnapshot): TranscriptLine[] {
+  const {
+    settings,
+    currentFragment,
+    displayLines,
+    activeDisplayLines,
+    isRevealed,
+    isPaused,
+  } = snapshot;
 
-  if (
-    settings.mode === 'off' ||
-    !settings.showOverlay ||
-    !currentFragment ||
-    displayLines.length === 0
-  ) {
-    return false;
+  if (settings.mode === 'off' || !settings.showOverlay) {
+    return [];
   }
 
   if (settings.mode === 'watch') {
-    return isFragmentActiveNow;
+    return activeDisplayLines;
   }
 
   // Practice mode
   if (settings.hideText) {
-    return isRevealed;
+    if (!isRevealed) {
+      return [];
+    }
+    return activeDisplayLines.length > 0 ? activeDisplayLines : currentFragment ? displayLines : [];
   }
-  return isFragmentActiveNow || isPaused;
+
+  if (activeDisplayLines.length > 0) {
+    return activeDisplayLines;
+  }
+  return isPaused && currentFragment ? displayLines : [];
+}
+
+export function shouldShowOverlay(snapshot: PracticeSnapshot): boolean {
+  return selectOverlayLines(snapshot).length > 0;
+}
+
+function hasMultipleSpeakers(lines: readonly TranscriptLine[]): boolean {
+  if (lines.length < 2) {
+    return false;
+  }
+  const speakers = new Set(lines.map((line) => line.speaker ?? `__anon_${line.index}`));
+  return speakers.size >= 2;
 }
 
 export class NetflixSubtitleOverlay {
@@ -102,8 +122,8 @@ export class NetflixSubtitleOverlay {
   }
 
   render(snapshot: PracticeSnapshot): void {
-    const visible = shouldShowOverlay(snapshot);
-    if (!visible) {
+    const lines = selectOverlayLines(snapshot);
+    if (lines.length === 0) {
       if (!this.cueBox.hidden) {
         this.cueBox.hidden = true;
         this.cueBox.textContent = '';
@@ -114,8 +134,14 @@ export class NetflixSubtitleOverlay {
 
     this.ensureMounted();
 
-    const signature = snapshot.displayLines
-      .map((line) => `${snapshot.settings.showSpeaker ? (line.speaker ?? '') : ''}:${line.text}`)
+    const showSpeaker = snapshot.settings.showSpeaker;
+    const prefixDash = !showSpeaker && hasMultipleSpeakers(lines);
+
+    const signature = lines
+      .map(
+        (line) =>
+          `${showSpeaker ? (line.speaker ?? '') : ''}:${prefixDash ? '-' : ''}:${line.text}`,
+      )
       .join('\n');
 
     if (signature === this.lastSignature && !this.cueBox.hidden) {
@@ -124,16 +150,17 @@ export class NetflixSubtitleOverlay {
     this.lastSignature = signature;
 
     this.cueBox.textContent = '';
-    for (const line of snapshot.displayLines) {
+    for (const line of lines) {
       const lineEl = document.createElement('p');
       lineEl.className = 'cue-line';
-      if (snapshot.settings.showSpeaker && line.speaker) {
+      if (showSpeaker && line.speaker) {
         const speakerEl = document.createElement('span');
         speakerEl.className = 'speaker';
         speakerEl.textContent = `${line.speaker}:`;
         lineEl.appendChild(speakerEl);
       }
-      lineEl.appendChild(document.createTextNode(line.text));
+      const needsDash = prefixDash && !/^[-–—]\s/.test(line.text);
+      lineEl.appendChild(document.createTextNode(needsDash ? `- ${line.text}` : line.text));
       this.cueBox.appendChild(lineEl);
     }
 

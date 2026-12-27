@@ -17,6 +17,25 @@ const HIDE_SUBTITLES_CSS = `
 }
 `;
 
+function extractTimedText(container: Element): string {
+  const blockNodes = container.querySelectorAll('.player-timedtext-text-container');
+  const targets = blockNodes.length > 0 ? [...blockNodes] : [container];
+  const parts: string[] = [];
+
+  for (const node of targets) {
+    const clone = node.cloneNode(true) as Element;
+    for (const br of clone.querySelectorAll('br')) {
+      br.replaceWith(' ');
+    }
+    const piece = (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (piece) {
+      parts.push(piece);
+    }
+  }
+
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
 const MISSING_SUBTITLES_DELAY_MS = 5000;
 
 export class NetflixSubtitleAdapter implements SubtitleSourcePort {
@@ -170,11 +189,7 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
       return;
     }
 
-    const rawSource =
-      container instanceof HTMLElement && container.innerText
-        ? container.innerText
-        : (container.textContent ?? '');
-    const rawText = rawSource.replace(/\s+/g, ' ').trim();
+    const rawText = extractTimedText(container);
     if (!rawText) {
       if (this.lastLiveText) {
         this.lastLiveText = '';

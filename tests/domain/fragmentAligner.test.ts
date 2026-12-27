@@ -121,4 +121,44 @@ describe('fragmentAligner', () => {
 
     expect(computeSimilarity("How you doin'?", 'How you doin?')).toBe(1);
   });
+
+  it('normalizes colloquial spoken forms and percentage symbols across episodes', () => {
+    const lines = makeLines([
+      "Y'know, I gotta tell ya, those eye drops are a miracle.",
+      'My eye is a 100% better.',
+    ]);
+    const fragments = makeFragments([
+      'You know, I got to tell you, those eye drops are a miracle.',
+      'My eye is a 100 percent better.',
+    ]);
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
+    expect(aligned[1]).toMatchObject({ startLineIndex: 1, endLineIndex: 1, isFallback: false });
+  });
+
+  it('recovers alignment automatically after a long (>25 line) cut scene', () => {
+    const cutScene = Array.from(
+      { length: 40 },
+      (_, i) => `Unaired DVD extra dialogue line number ${i} about sandwiches.`,
+    );
+    const lines = makeLines([
+      'Hey, welcome back to Central Perk!',
+      ...cutScene,
+      'Those eye drops are a miracle!',
+      'They are still in my coat.',
+    ]);
+    const fragments = makeFragments([
+      'Hey, welcome back to Central Perk!',
+      'Those eye drops are a miracle!',
+      'Those eye drops are a miracle!',
+      'Those eye drops are a miracle!',
+      'They are still in my coat.',
+    ]);
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
+    // First 3 attempts fail inside the narrow 25-line window -> recovery widens to +120 lines
+    expect(aligned[4]).toMatchObject({ startLineIndex: 42, endLineIndex: 42, isFallback: false });
+  });
 });

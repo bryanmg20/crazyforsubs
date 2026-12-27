@@ -132,12 +132,19 @@ export function parseTtml(xml: string): SubtitleCue[] {
 
     const beginAttr = getAttribute(attrs, 'begin');
     const endAttr = getAttribute(attrs, 'end');
-    if (!beginAttr || !endAttr) {
+    const durAttr = getAttribute(attrs, 'dur');
+    if (!beginAttr || (!endAttr && !durAttr)) {
       continue;
     }
 
     const startTime = parseTtmlTimestampMs(beginAttr, tickRate, frameRate);
-    const endTime = parseTtmlTimestampMs(endAttr, tickRate, frameRate);
+    let endTime: number | null = null;
+    if (endAttr) {
+      endTime = parseTtmlTimestampMs(endAttr, tickRate, frameRate);
+    } else if (durAttr && startTime !== null) {
+      const durMs = parseTtmlTimestampMs(durAttr, tickRate, frameRate);
+      endTime = durMs !== null ? startTime + durMs : null;
+    }
     if (startTime === null || endTime === null || endTime <= startTime) {
       continue;
     }

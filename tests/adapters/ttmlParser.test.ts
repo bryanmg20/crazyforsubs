@@ -57,4 +57,19 @@ describe('ttmlParser', () => {
       { startTime: 5200, endTime: 8450, text: "How you doin'?" },
     ]);
   });
+
+  it('supports dur attribute and preserves overlapping dual-speaker cues', () => {
+    const xml = `
+      <tt xml:lang="en">
+        <body><div>
+          <p begin="00:00:10.000" dur="3.0s">My eye is a 100% better.</p>
+          <p begin="00:00:10.500" dur="1200ms">Really?</p>
+        </div></body>
+      </tt>
+    `;
+    expect(parseTtml(xml)).toEqual([
+      { startTime: 10000, endTime: 13000, text: 'My eye is a 100% better.' },
+      { startTime: 10500, endTime: 11700, text: 'Really?' },
+    ]);
+  });
 });

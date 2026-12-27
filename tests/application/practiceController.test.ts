@@ -398,4 +398,79 @@ describe('PracticeController', () => {
     expect(player.pauseCalls).toBe(1);
     expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
   });
+
+  it('keeps both simultaneous speakers visible and continues longer sentence after short overlap ends', async () => {
+    const lines: TranscriptLine[] = [
+      { index: 0, speaker: 'Rachel', text: 'My eye is a 100% better.' },
+      { index: 1, speaker: 'Monica', text: 'Really?' },
+    ];
+    const cues: SubtitleCue[] = [
+      { startTime: 1000, endTime: 4000, text: 'My eye is a 100% better.' },
+      { startTime: 1500, endTime: 2500, text: 'Really?' },
+    ];
+
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      mode: 'watch',
+    });
+
+    controller.setEpisodeData(EPISODE, lines);
+    subs.emitFullTrack(cues);
+    await player.play();
+
+    // Only Rachel speaking
+    player.emitTime(1200);
+    expect(controller.getSnapshot().activeDisplayLines.map((l) => l.text)).toEqual([
+      'My eye is a 100% better.',
+    ]);
+
+    // Both Rachel and Monica speaking simultaneously
+    player.emitTime(1800);
+    expect(controller.getSnapshot().activeDisplayLines.map((l) => l.text)).toEqual([
+      'My eye is a 100% better.',
+      'Really?',
+    ]);
+
+    // Monica finished, Rachel is still speaking -> Rachel MUST stay visible!
+    player.emitTime(3000);
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(true);
+    expect(controller.getSnapshot().activeDisplayLines.map((l) => l.text)).toEqual([
+      'My eye is a 100% better.',
+    ]);
+
+    // Both finished + grace tail elapsed -> cleared
+    player.emitTime(4300);
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(false);
+    expect(controller.getSnapshot().activeDisplayLines).toEqual([]);
+  });
+
+  it('shows both speakers when cues share the exact same startTime', async () => {
+    const lines: TranscriptLine[] = [
+      { index: 0, speaker: 'Joey', text: 'Hey!' },
+      { index: 1, speaker: 'Chandler', text: 'Wait up!' },
+    ];
+    const cues: SubtitleCue[] = [
+      { startTime: 2000, endTime: 3200, text: 'Hey!' },
+      { startTime: 2000, endTime: 3500, text: 'Wait up!' },
+    ];
+
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      mode: 'watch',
+    });
+
+    controller.setEpisodeData(EPISODE, lines);
+    subs.emitFullTrack(cues);
+    await player.play();
+
+    player.emitTime(2100);
+    expect(controller.getSnapshot().activeDisplayLines.map((l) => l.text)).toEqual([
+      'Hey!',
+      'Wait up!',
+    ]);
+  });
 });

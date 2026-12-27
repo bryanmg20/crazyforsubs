@@ -267,9 +267,11 @@ function renderSnapshot(snapshot: PracticeSnapshot): void {
   if (!showText) {
     elHiddenHint.textContent = 'Hidden for dictation — press V to reveal';
   } else {
+    const linesToShow =
+      snapshot.activeDisplayLines.length > 0 ? snapshot.activeDisplayLines : snapshot.displayLines;
     elFallbackRow.hidden = !fragment.isFallback;
     elFragmentLines.innerHTML = '';
-    for (const line of snapshot.displayLines) {
+    for (const line of linesToShow) {
       const p = document.createElement('p');
       p.className = 'fragment-line';
       if (showSpeaker && line.speaker) {

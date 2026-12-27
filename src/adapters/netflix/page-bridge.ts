@@ -313,6 +313,20 @@ if (!win.__crazyForSubsBridgeInstalled) {
     cacheMetadataObject(parsed);
   };
 
+  const mergeCues = (existing: SubtitleCue[], incoming: SubtitleCue[]): SubtitleCue[] => {
+    const seen = new Set<string>();
+    const merged: SubtitleCue[] = [];
+    for (const cue of [...existing, ...incoming]) {
+      const key = `${cue.startTime}:${cue.endTime}:${cue.text}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(cue);
+      }
+    }
+    merged.sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime);
+    return merged;
+  };
+
   const inspectPotentialTtml = (text: string, url: string): void => {
     if (!text || text.length < 40) {
       return;
@@ -332,14 +346,18 @@ if (!win.__crazyForSubsBridgeInstalled) {
     }
 
     const videoId = getVideoIdFromUrl();
-    cachedVideoId = videoId;
-    cachedCues = cues;
+    if (videoId === cachedVideoId && cachedCues.length > 0) {
+      cachedCues = mergeCues(cachedCues, cues);
+    } else {
+      cachedVideoId = videoId;
+      cachedCues = cues;
+    }
 
     postToContent({
       source: BRIDGE_SOURCE,
       type: 'TTML_CUES',
       videoId,
-      cues,
+      cues: cachedCues,
     });
   };
 
@@ -427,6 +445,23 @@ if (!win.__crazyForSubsBridgeInstalled) {
             const decoded = new TextDecoder('utf-8').decode(this.response);
             inspectPotentialMetadataJson(decoded, url);
           }
+          return;
+        }
+        if (
+          this.responseType === 'blob' &&
+          this.response instanceof Blob &&
+          this.response.size >= 40 &&
+          this.response.size <= 4_000_000 &&
+          /timedtext|nflxvideo|subtitle/i.test(url)
+        ) {
+          void (async () => {
+            try {
+              const text = await this.response.text();
+              inspectPotentialTtml(text, url);
+            } catch {
+              // Ignore blob decode errors
+            }
+          })();
         }
       } catch {
         // Ignore XHR inspection errors

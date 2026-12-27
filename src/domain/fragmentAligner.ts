@@ -19,11 +19,26 @@ const DEFAULT_THRESHOLD = 0.48;
 const DEFAULT_BACKWARD_WINDOW = 2;
 const DEFAULT_FORWARD_WINDOW = 25;
 const DEFAULT_MAX_SPAN = 3;
+const RECOVERY_FALLBACK_COUNT = 3;
+const RECOVERY_FORWARD_WINDOW = 120;
+const RECOVERY_BACKWARD_WINDOW = 10;
+const RECOVERY_THRESHOLD_MIN = 0.56;
 
 export function normalizeForAlignment(text: string): string {
   return text
     .toLowerCase()
     .replace(/[‘’`´]/g, "'")
+    .replace(/%/g, ' percent ')
+    .replace(/\by'know\b|\byknow\b/g, 'you know')
+    .replace(/\bgotta\b/g, 'got to')
+    .replace(/\bgonna\b/g, 'going to')
+    .replace(/\bwanna\b/g, 'want to')
+    .replace(/\bc'mon\b|\bcmon\b/g, 'come on')
+    .replace(/(?:^|\s)'cause\b/g, ' because')
+    .replace(/\boutta\b/g, 'out of')
+    .replace(/\bkinda\b/g, 'kind of')
+    .replace(/\bsorta\b/g, 'sort of')
+    .replace(/\bya\b/g, 'you')
     .replace(/['’]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
@@ -228,14 +243,34 @@ export function alignFragments(
         ? Math.floor(lines.length * 0.35)
         : 0;
   let hasMatchedAny = typeof options?.startPointer === 'number';
+  let consecutiveFallbacks = 0;
+  const baseThreshold = options?.similarityThreshold ?? DEFAULT_THRESHOLD;
 
   for (const fragment of fragments) {
-    const windowOverride = hasMatchedAny ? undefined : getInitialWindow(lines.length, options);
-    const result = alignSingleFragment(fragment, lines, pointer, options, windowOverride);
+    let windowOverride = hasMatchedAny ? undefined : getInitialWindow(lines.length, options);
+    let effectiveOptions = options;
+
+    // After repeated consecutive fallbacks (e.g. DVD vs. broadcast cut scene >25 lines),
+    // widen the search window with a stricter threshold to re-lock cleanly.
+    if (hasMatchedAny && consecutiveFallbacks >= RECOVERY_FALLBACK_COUNT && lines.length > 0) {
+      windowOverride = {
+        start: Math.max(0, pointer - RECOVERY_BACKWARD_WINDOW),
+        end: Math.min(lines.length - 1, pointer + RECOVERY_FORWARD_WINDOW),
+      };
+      effectiveOptions = {
+        ...options,
+        similarityThreshold: Math.max(baseThreshold, RECOVERY_THRESHOLD_MIN),
+      };
+    }
+
+    const result = alignSingleFragment(fragment, lines, pointer, effectiveOptions, windowOverride);
     aligned.push(result.fragment);
     if (!result.fragment.isFallback) {
       hasMatchedAny = true;
+      consecutiveFallbacks = 0;
       pointer = result.nextPointer;
+    } else {
+      consecutiveFallbacks += 1;
     }
   }
 

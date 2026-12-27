@@ -104,6 +104,7 @@ describe('domain models and default settings', () => {
       currentFragmentIndex: 0,
       currentFragment: fragment,
       displayLines: [{ index: 4, speaker: 'Joey', text: 'How you doin?' }],
+      activeDisplayLines: [{ index: 4, speaker: 'Joey', text: 'How you doin?' }],
       isRevealed: false,
       isPaused: false,
       isFullTrackLoaded: true,
@@ -113,6 +114,7 @@ describe('domain models and default settings', () => {
     expect(snapshot.status).toBe('ready');
     expect(snapshot.currentFragment?.isFallback).toBe(false);
     expect(snapshot.displayLines[0]?.speaker).toBe('Joey');
+    expect(snapshot.activeDisplayLines[0]?.speaker).toBe('Joey');
     expect(snapshot.isFragmentActiveNow).toBe(true);
   });
 });
