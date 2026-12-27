@@ -1,0 +1,211 @@
+import type {
+  SubtitleSourcePort,
+  SubtitleTrackAvailability,
+  Unsubscribe,
+} from '../../application/ports';
+import type { SubtitleCue } from '../../domain/models';
+import { isBridgeMessage } from './bridgeProtocol';
+
+const HIDE_STYLE_ID = 'crazyforsubs-hide-subs';
+const HIDE_SUBTITLES_CSS = `
+.player-timedtext,
+[data-uia="player-timedtext"],
+.player-timedtext-text-container {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+`;
+
+const MISSING_SUBTITLES_DELAY_MS = 5000;
+
+export class NetflixSubtitleAdapter implements SubtitleSourcePort {
+  private hasFullTrack = false;
+  private hasSeenAnyCue = false;
+  private lastLiveText = '';
+  private hidden = false;
+  private missingCheckTimer: number | null = null;
+
+  private readonly fullTrackHandlers = new Set<(cues: SubtitleCue[]) => void>();
+  private readonly liveCueHandlers = new Set<(cue: SubtitleCue | null) => void>();
+  private readonly statusHandlers = new Set<(status: SubtitleTrackAvailability) => void>();
+
+  private readonly domObserver: MutationObserver;
+
+  private readonly handleWindowMessage = (event: MessageEvent): void => {
+    if (event.source !== window || !isBridgeMessage(event.data)) {
+      return;
+    }
+
+    const msg = event.data;
+    if (msg.type === 'TTML_CUES') {
+      if (msg.cues.length > 0) {
+        this.hasFullTrack = true;
+        this.hasSeenAnyCue = true;
+        this.clearMissingTimer();
+        this.emitStatus('available');
+        for (const handler of this.fullTrackHandlers) {
+          handler(msg.cues);
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'SUBTITLE_TRACK_STATUS') {
+      const isEnglish = msg.language ? /^en(?:[-_]|$)/i.test(msg.language) : true;
+      if (msg.enabled === false || (msg.enabled === true && msg.language && !isEnglish)) {
+        this.emitStatus('missing');
+      } else if (msg.enabled === true && isEnglish) {
+        this.emitStatus('available');
+      }
+    }
+  };
+
+  constructor() {
+    window.addEventListener('message', this.handleWindowMessage);
+
+    this.domObserver = new MutationObserver(() => {
+      this.handleDomMutation();
+    });
+    if (document.documentElement) {
+      this.domObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
+
+    this.scheduleMissingSubtitlesCheck();
+  }
+
+  setHidden(hidden: boolean): void {
+    this.hidden = hidden;
+    const existing = document.getElementById(HIDE_STYLE_ID);
+
+    if (hidden) {
+      if (existing) {
+        return;
+      }
+      const style = document.createElement('style');
+      style.id = HIDE_STYLE_ID;
+      style.textContent = HIDE_SUBTITLES_CSS;
+      (document.head ?? document.documentElement).appendChild(style);
+    } else if (existing) {
+      existing.remove();
+    }
+  }
+
+  resetForNewEpisode(): void {
+    this.hasFullTrack = false;
+    this.hasSeenAnyCue = false;
+    this.lastLiveText = '';
+    this.setHidden(this.hidden);
+    this.scheduleMissingSubtitlesCheck();
+  }
+
+  onFullTrack(handler: (cues: SubtitleCue[]) => void): Unsubscribe {
+    this.fullTrackHandlers.add(handler);
+    return () => {
+      this.fullTrackHandlers.delete(handler);
+    };
+  }
+
+  onLiveCue(handler: (cue: SubtitleCue | null) => void): Unsubscribe {
+    this.liveCueHandlers.add(handler);
+    return () => {
+      this.liveCueHandlers.delete(handler);
+    };
+  }
+
+  onSubtitlesStatus(handler: (status: SubtitleTrackAvailability) => void): Unsubscribe {
+    this.statusHandlers.add(handler);
+    return () => {
+      this.statusHandlers.delete(handler);
+    };
+  }
+
+  dispose(): void {
+    window.removeEventListener('message', this.handleWindowMessage);
+    this.domObserver.disconnect();
+    this.clearMissingTimer();
+    const existing = document.getElementById(HIDE_STYLE_ID);
+    existing?.remove();
+    this.fullTrackHandlers.clear();
+    this.liveCueHandlers.clear();
+    this.statusHandlers.clear();
+  }
+
+  private scheduleMissingSubtitlesCheck(): void {
+    this.clearMissingTimer();
+    this.missingCheckTimer = window.setTimeout(() => {
+      const video = document.querySelector<HTMLVideoElement>('video');
+      if (
+        !this.hasFullTrack &&
+        !this.hasSeenAnyCue &&
+        video &&
+        !video.paused &&
+        video.currentTime > 3
+      ) {
+        this.emitStatus('missing');
+      }
+    }, MISSING_SUBTITLES_DELAY_MS);
+  }
+
+  private clearMissingTimer(): void {
+    if (this.missingCheckTimer !== null) {
+      window.clearTimeout(this.missingCheckTimer);
+      this.missingCheckTimer = null;
+    }
+  }
+
+  private handleDomMutation(): void {
+    if (this.hasFullTrack) {
+      return;
+    }
+
+    const container =
+      document.querySelector('[data-uia="player-timedtext"]') ??
+      document.querySelector('.player-timedtext');
+    if (!container) {
+      return;
+    }
+
+    const rawText = (container.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (!rawText) {
+      if (this.lastLiveText) {
+        this.lastLiveText = '';
+        for (const handler of this.liveCueHandlers) {
+          handler(null);
+        }
+      }
+      return;
+    }
+
+    if (rawText === this.lastLiveText) {
+      return;
+    }
+
+    this.lastLiveText = rawText;
+    this.hasSeenAnyCue = true;
+    this.clearMissingTimer();
+    this.emitStatus('available');
+
+    const video = document.querySelector<HTMLVideoElement>('video');
+    const nowMs = video ? Math.round(video.currentTime * 1000) : 0;
+    const cue: SubtitleCue = {
+      startTime: nowMs,
+      endTime: nowMs + 2500,
+      text: rawText,
+    };
+
+    for (const handler of this.liveCueHandlers) {
+      handler(cue);
+    }
+  }
+
+  private emitStatus(status: SubtitleTrackAvailability): void {
+    for (const handler of this.statusHandlers) {
+      handler(status);
+    }
+  }
+}
