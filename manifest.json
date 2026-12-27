@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "CrazyForSubs",
+  "version": "0.1.0",
+  "description": "Practice English dictation and shadowing while watching Friends on Netflix with clean full-sentence transcripts.",
+  "permissions": ["sidePanel", "storage", "tabs"],
+  "host_permissions": [
+    "https://www.netflix.com/*",
+    "https://www.livesinabox.com/*"
+  ],
+  "action": {},
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.netflix.com/*"],
+      "js": ["page-bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.netflix.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
