@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import { parseTranscriptHtml, splitIntoSentences } from '../../src/domain/transcriptParser';
+
+describe('splitIntoSentences', () => {
+  it('splits multi-sentence dialogue while ignoring abbreviations and ellipses', () => {
+    expect(
+      splitIntoSentences("Dr. Geller is here! Mr. Bing, wait... Is he ready? Yes, he is."),
+    ).toEqual([
+      'Dr. Geller is here!',
+      'Mr. Bing, wait... Is he ready?',
+      'Yes, he is.',
+    ]);
+
+    expect(splitIntoSentences('Mrs. Geller met St. Louis fans at 8 p.m. today.')).toEqual([
+      'Mrs. Geller met St. Louis fans at 8 p.m. today.',
+    ]);
+
+    expect(splitIntoSentences('He said, "We were on a break!" And left.')).toEqual([
+      'He said, "We were on a break!"',
+      'And left.',
+    ]);
+  });
+});
+
+describe('parseTranscriptHtml', () => {
+  it('parses Season 1 format with <b>, <font>, entities, and stage directions', () => {
+    const html = `
+      <html><head><title>Pilot</title></head>
+      <body>
+        <h1>The One Where Monica Gets a New Roommate</h1>
+        <p>Written by: Marta Kauffman &amp; David Crane<br>
+        Transcribed by: guineapig</p>
+        <hr>
+        <p>[Scene: Central Perk, Chandler, Joey, Phoebe, and Monica are there.]</p>
+        <p><b>Monica:</b> There's nothing to tell! He's just some guy I work with!</p>
+        <p><b>Chandler:</b> <font color="#0000FF">All right Joey, be nice.&nbsp; </font>So does he have a hump?</p>
+        <p>(They all stare, bemused.)</p>
+        <p><b>Phoebe:</b> Just, &rsquo;cause, I don&rsquo;t want her to go through what I went through with Carl- oh!</p>
+        <p align="center"><b>Opening Credits</b></p>
+        <p><b>End</b></p>
+      </body></html>
+    `;
+
+    const lines = parseTranscriptHtml(html);
+    expect(lines).toEqual([
+      { index: 0, speaker: 'Monica', text: "There's nothing to tell!" },
+      { index: 1, speaker: 'Monica', text: "He's just some guy I work with!" },
+      { index: 2, speaker: 'Chandler', text: 'All right Joey, be nice.' },
+      { index: 3, speaker: 'Chandler', text: 'So does he have a hump?' },
+      {
+        index: 4,
+        speaker: 'Phoebe',
+        text: "Just, 'cause, I don't want her to go through what I went through with Carl- oh!",
+      },
+    ]);
+  });
+
+  it('parses Season 9 PFTP format with .scene class and &quot; entities', () => {
+    const html = `
+      <html><head><style>.scene { color: blue; }</style></head>
+      <body>
+        <p>Written by: Andrew Reich &amp; Ted Cohen</p>
+        <p class="scene">[Scene: Central Perk. Charlie, Joey and Rachel are on the couches]</p>
+        <p><b>Charlie:</b> (while Joey's giving her a massage) Oh! That feels sooo good!</p>
+        <p><b>Rachel:</b> Yeah, yeah... It's... &quot;climax your way to better skin&quot;.</p>
+        <p align="center">Commercial Break</p>
+      </body></html>
+    `;
+
+    const lines = parseTranscriptHtml(html);
+    expect(lines).toEqual([
+      { index: 0, speaker: 'Charlie', text: 'Oh!' },
+      { index: 1, speaker: 'Charlie', text: 'That feels sooo good!' },
+      { index: 2, speaker: 'Rachel', text: 'Yeah, yeah... It\'s... "climax your way to better skin".' },
+    ]);
+  });
+
+  it('parses Season 10 .shtml wrapper pages with <strong>Name</strong>: and ignores sidebar links', () => {
+    const html = `
+      <html><head><title>Crazy For Friends - 1001</title></head>
+      <body>
+        <table><tr><td>
+          Recent Updates: Scripts | Spoilers | Pictures
+          <select><option>Season One</option></select>
+          Episode 1001: Some Nav Text
+        </td><td>
+          <h3>1001 - The One After Joey And Rachel Kiss</h3>
+          <p>Written by: Andrew Reich &amp; Ted Cohen<br>Transcribed by: Coffee Mug</p>
+          <p>[Scene: Barbados, Monica and Chandler's Room.]</p>
+          <p><strong>Monica</strong>: Oh, the way you crushed Mike at ping pong was such a turn-on. You wanna...? (plays with her finger)</p>
+          <p><strong>Chandler</strong>: (smiling) You know, I'd love to, but I'm a little tired.</p>
+        </td></tr></table>
+      </body></html>
+    `;
+
+    const lines = parseTranscriptHtml(html);
+    expect(lines).toEqual([
+      {
+        index: 0,
+        speaker: 'Monica',
+        text: 'Oh, the way you crushed Mike at ping pong was such a turn-on.',
+      },
+      { index: 1, speaker: 'Monica', text: 'You wanna...?' },
+      {
+        index: 2,
+        speaker: 'Chandler',
+        text: "You know, I'd love to, but I'm a little tired.",
+      },
+    ]);
+  });
+
+  it('normalizes ALL-CAPS speaker names and skips pure stage-direction turns', () => {
+    const html = `
+      <p>[Scene: Apartment]</p>
+      <p>RACHEL: (crying)</p>
+      <p>RACHEL: Oh my God! Is Dr. Greene coming?</p>
+      <p>ROSS: No, he is staying at St. Luke's. Are you okay?</p>
+    `;
+
+    const lines = parseTranscriptHtml(html);
+    expect(lines).toEqual([
+      { index: 0, speaker: 'Rachel', text: 'Oh my God!' },
+      { index: 1, speaker: 'Rachel', text: 'Is Dr. Greene coming?' },
+      { index: 2, speaker: 'Ross', text: "No, he is staying at St. Luke's." },
+      { index: 3, speaker: 'Ross', text: 'Are you okay?' },
+    ]);
+  });
+});
