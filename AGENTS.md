@@ -31,12 +31,12 @@ CrazyForSubs follows a lightweight **Hexagonal Architecture (Ports & Adapters)**
 crazyforsubs/
 ├── manifest.json             # Manifest V3 definition (emitted into dist/)
 ├── src/
-│   ├── domain/               # Pure core: models, HTML transcript parser, sentence grouper, aligner, 236-episode catalog
+│   ├── domain/               # Pure core: models, HTML transcript parser, sentence grouper, aligner, 236-episode catalog (episodes.json)
 │   ├── application/          # Use cases (LoadEpisode, PracticeController) + Port interfaces (ports.ts)
 │   ├── adapters/             # Concrete implementations of Ports
 │   │   ├── livesinabox/      # HTTP fetch adapter for livesinabox.com
-│   │   ├── chrome/           # chrome.storage.local + typed messaging adapters
-│   │   └── netflix/          # <video> PlayerPort, DOM subtitle observer, episode detector
+│   │   ├── chrome/           # chrome.storage.local (with 30-episode LRU cache) + typed messaging adapters
+│   │   └── netflix/          # MAIN-world page-bridge.ts (TTML, seek, metadata), <video> PlayerPort, DOM fallbacks, SPA episode detector
 │   └── entrypoints/          # Chrome MV3 wiring & UI
 │       ├── background/       # service-worker.ts
 │       ├── content/          # content.ts (wires Netflix adapters + shortcuts)
@@ -48,8 +48,8 @@ crazyforsubs/
 
 ## 4. Chrome Manifest V3 Rules (Mandatory)
 
-1. **Strict CSP:** Never use `eval()`, `new Function()`, or inline `<script>` tags in extension pages.
-2. **Ephemeral Service Worker:** Never store persistent state in top-level service worker variables. Persist cached transcripts, settings, and state in `chrome.storage.local`.
+1. **Strict CSP & `MAIN`-World Bridge:** Never use `eval()`, `new Function()`, or inline `<script>` tags in extension pages or content scripts. Register the Netflix `MAIN`-world bridge (`page-bridge.ts`) statically in `manifest.json` (`"world": "MAIN"`) and communicate with the isolated content script via namespaced `window.postMessage`.
+2. **Ephemeral Service Worker & Storage Quota:** Never store persistent state in top-level service worker variables. Persist cached transcripts, settings, and state in `chrome.storage.local`, and enforce an LRU cap (30 most recent episodes) on transcript cache entries so `unlimitedStorage` is not required.
 3. **Side Panel Activation:** Do not define `default_popup` in `action`. Configure `"action": {}` and call `chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })` in the service worker.
 4. **Async Chrome APIs:** Always use `async`/`await` instead of `.then()` chains. In `chrome.runtime.onMessage` listeners performing async work, wrap the body in an async IIFE and `return true` to keep the channel open.
 5. **Minimal Permissions:** Request only `sidePanel`, `storage`, and `tabs`, plus `host_permissions` strictly scoped to `https://www.netflix.com/*` and `https://www.livesinabox.com/*`. (Do not rely on `activeTab` from the side panel.)
