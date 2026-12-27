@@ -8,10 +8,151 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main id="app">
-      <h1>CrazyForSubs</h1>
-      <p>Side Panel initializing...</p>
+    <main class="panel">
+      <header class="header">
+        <div class="header-top">
+          <h1 class="app-title">CrazyForSubs</h1>
+          <label class="switch-label" for="toggle-practice">
+            <span>Practice</span>
+            <input id="toggle-practice" class="switch-input" type="checkbox" role="switch" checked />
+          </label>
+        </div>
+
+        <div class="episode-row">
+          <div id="episode-badge" class="episode-badge">No episode detected</div>
+          <span id="sync-status" class="status-pill" data-status="idle">Open Friends on Netflix</span>
+        </div>
+
+        <p id="error-banner" class="error-banner" hidden></p>
+
+        <details id="manual-picker" class="disclosure">
+          <summary>Select episode manually</summary>
+          <div class="picker-grid">
+            <label class="field">
+              <span>Season</span>
+              <select id="season-select"></select>
+            </label>
+            <label class="field">
+              <span>Episode</span>
+              <select id="episode-select"></select>
+            </label>
+            <button id="btn-load-episode" class="btn btn-secondary btn-full" type="button">
+              Load Episode
+            </button>
+          </div>
+        </details>
+      </header>
+
+      <section class="fragment-card" aria-label="Current practice fragment">
+        <div id="fragment-hidden" class="fragment-hidden">
+          <p class="hidden-hint">Hidden for dictation — press <kbd>V</kbd> to reveal</p>
+          <button id="btn-reveal" class="btn btn-primary" type="button">
+            Reveal (<kbd>V</kbd>)
+          </button>
+        </div>
+
+        <div id="fragment-revealed" class="fragment-revealed" hidden>
+          <div id="fallback-badge-row" class="fallback-row" hidden>
+            <span class="fallback-badge">Netflix fallback</span>
+          </div>
+          <div id="fragment-lines" class="fragment-lines"></div>
+          <button id="btn-hide" class="btn btn-ghost btn-sm" type="button">
+            Hide (<kbd>V</kbd>)
+          </button>
+        </div>
+
+        <div class="alignment-bar">
+          <span id="alignment-indicator" class="alignment-text">Line — / —</span>
+          <div class="nudge-group">
+            <button
+              id="btn-nudge-up"
+              class="btn btn-secondary btn-xs"
+              type="button"
+              title="Shift alignment -1 line (Shift+Up)"
+            >
+              -1
+            </button>
+            <button
+              id="btn-nudge-down"
+              class="btn btn-secondary btn-xs"
+              type="button"
+              title="Shift alignment +1 line (Shift+Down)"
+            >
+              +1
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="controls" aria-label="Playback and practice controls">
+        <div class="nav-row">
+          <button id="btn-prev" class="btn btn-secondary" type="button">
+            Prev (<kbd>B</kbd>)
+          </button>
+          <button id="btn-repeat" class="btn btn-primary" type="button">
+            Repeat (<kbd>R</kbd>)
+          </button>
+          <button id="btn-next" class="btn btn-secondary" type="button">
+            Next (<kbd>N</kbd>)
+          </button>
+        </div>
+
+        <div class="toggles-group">
+          <label class="toggle-row" for="toggle-autopause">
+            <span>Auto-pause</span>
+            <input id="toggle-autopause" type="checkbox" checked />
+          </label>
+          <label class="toggle-row" for="toggle-hide-text">
+            <span>Hide text</span>
+            <input id="toggle-hide-text" type="checkbox" checked />
+          </label>
+          <label class="toggle-row" for="toggle-speaker">
+            <span>Show speaker</span>
+            <input id="toggle-speaker" type="checkbox" />
+          </label>
+        </div>
+
+        <div class="control-block">
+          <span class="control-label">Speed</span>
+          <div id="speed-group" class="speed-group" role="group" aria-label="Playback speed">
+            <button class="speed-btn" type="button" data-rate="0.75">0.75x</button>
+            <button class="speed-btn" type="button" data-rate="0.85">0.85x</button>
+            <button class="speed-btn" type="button" data-rate="0.9">0.9x</button>
+            <button class="speed-btn" type="button" data-rate="1">1.0x</button>
+          </div>
+        </div>
+
+        <div class="control-block">
+          <div class="slider-header">
+            <label class="control-label" for="buffer-slider">End buffer</label>
+            <output id="buffer-value" for="buffer-slider">200 ms</output>
+          </div>
+          <input
+            id="buffer-slider"
+            type="range"
+            min="0"
+            max="600"
+            step="25"
+            value="200"
+          />
+        </div>
+      </section>
+
+      <footer class="footer">
+        <details class="disclosure">
+          <summary>Keyboard shortcuts</summary>
+          <ul class="shortcuts-list">
+            <li><kbd>R</kbd><span>Repeat current fragment</span></li>
+            <li><kbd>N</kbd> / <kbd>Enter</kbd><span>Next / Continue playback</span></li>
+            <li><kbd>B</kbd><span>Previous fragment</span></li>
+            <li><kbd>V</kbd><span>Reveal / Hide text</span></li>
+            <li><kbd>Shift</kbd> + <kbd>↑</kbd><span>Alignment -1 line</span></li>
+            <li><kbd>Shift</kbd> + <kbd>↓</kbd><span>Alignment +1 line</span></li>
+          </ul>
+        </details>
+      </footer>
     </main>
+
     <script type="module" src="./main.ts"></script>
   </body>
 </html>
