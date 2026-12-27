@@ -1,0 +1,251 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  PlayerPort,
+  SubtitleSourcePort,
+  SubtitleTrackAvailability,
+} from '../../src/application/ports';
+import { PracticeController } from '../../src/application/practiceController';
+import {
+  DEFAULT_SETTINGS,
+  type EpisodeRef,
+  type SubtitleCue,
+  type TranscriptLine,
+} from '../../src/domain/models';
+
+class FakePlayer implements PlayerPort {
+  currentTimeMs = 0;
+  paused = true;
+  playbackRate = 1;
+  seekCalls: number[] = [];
+  playCalls = 0;
+  pauseCalls = 0;
+
+  private timeHandlers = new Set<(ms: number) => void>();
+  private stateHandlers = new Set<(paused: boolean) => void>();
+
+  getCurrentTimeMs(): number {
+    return this.currentTimeMs;
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  async play(): Promise<void> {
+    this.playCalls += 1;
+    this.paused = false;
+    this.stateHandlers.forEach((h) => h(false));
+  }
+
+  pause(): void {
+    this.pauseCalls += 1;
+    this.paused = true;
+    this.stateHandlers.forEach((h) => h(true));
+  }
+
+  async seek(timeMs: number): Promise<void> {
+    this.seekCalls.push(timeMs);
+    this.currentTimeMs = timeMs;
+  }
+
+  setPlaybackRate(rate: number): void {
+    this.playbackRate = rate;
+  }
+
+  onTimeUpdate(handler: (timeMs: number) => void) {
+    this.timeHandlers.add(handler);
+    return () => this.timeHandlers.delete(handler);
+  }
+
+  onPlayStateChange(handler: (isPaused: boolean) => void) {
+    this.stateHandlers.add(handler);
+    return () => this.stateHandlers.delete(handler);
+  }
+
+  emitTime(ms: number): void {
+    this.currentTimeMs = ms;
+    this.timeHandlers.forEach((h) => h(ms));
+  }
+}
+
+class FakeSubtitleSource implements SubtitleSourcePort {
+  hidden = false;
+  private fullHandlers = new Set<(cues: SubtitleCue[]) => void>();
+  private liveHandlers = new Set<(cue: SubtitleCue | null) => void>();
+  private statusHandlers = new Set<(status: SubtitleTrackAvailability) => void>();
+
+  setHidden(hidden: boolean): void {
+    this.hidden = hidden;
+  }
+
+  onFullTrack(handler: (cues: SubtitleCue[]) => void) {
+    this.fullHandlers.add(handler);
+    return () => this.fullHandlers.delete(handler);
+  }
+
+  onLiveCue(handler: (cue: SubtitleCue | null) => void) {
+    this.liveHandlers.add(handler);
+    return () => this.liveHandlers.delete(handler);
+  }
+
+  onSubtitlesStatus(handler: (status: SubtitleTrackAvailability) => void) {
+    this.statusHandlers.add(handler);
+    return () => this.statusHandlers.delete(handler);
+  }
+
+  emitFullTrack(cues: SubtitleCue[]): void {
+    this.fullHandlers.forEach((h) => h(cues));
+  }
+
+  emitLiveCue(cue: SubtitleCue | null): void {
+    this.liveHandlers.forEach((h) => h(cue));
+  }
+
+  emitStatus(status: SubtitleTrackAvailability): void {
+    this.statusHandlers.forEach((h) => h(status));
+  }
+}
+
+const EPISODE: EpisodeRef = {
+  episodeId: 'S01E01',
+  season: 1,
+  episode: 1,
+  title: 'The One Where Monica Gets a Roommate',
+  url: 'season1/101pilot.htm',
+};
+
+const LINES: TranscriptLine[] = [
+  { index: 0, speaker: 'Monica', text: "There's nothing to tell!" },
+  { index: 1, speaker: 'Monica', text: "He's just some guy I work with!" },
+  { index: 2, speaker: 'Joey', text: 'Come on, you are going out with him!' },
+];
+
+const CUES: SubtitleCue[] = [
+  { startTime: 1000, endTime: 2500, text: "There's nothing to tell!" },
+  { startTime: 4000, endTime: 5500, text: "He's just some guy I work with!" },
+  { startTime: 7000, endTime: 8500, text: 'Come on, you are going out with him!' },
+];
+
+describe('PracticeController', () => {
+  it('auto-pauses at fragment endTime + endBufferMs and supports repeat/next/previous', async () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      endBufferMs: 200,
+    });
+
+    controller.setEpisodeData(EPISODE, LINES);
+    subs.emitFullTrack(CUES);
+    await player.play();
+
+    // Active on fragment 0
+    player.emitTime(1500);
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
+    expect(controller.getSnapshot().isRevealed).toBe(false);
+
+    // Toggle reveal (V)
+    controller.toggleReveal();
+    expect(controller.getSnapshot().isRevealed).toBe(true);
+
+    // Not yet past endBufferMs (2500 + 200 = 2700)
+    player.emitTime(2600);
+    expect(player.pauseCalls).toBe(0);
+
+    // Reaches end + buffer -> auto-pause
+    player.emitTime(2750);
+    expect(player.pauseCalls).toBe(1);
+    expect(controller.getSnapshot().isPaused).toBe(true);
+
+    // Repeat (R) seeks with 100ms lead-in and plays
+    await controller.repeat();
+    expect(player.seekCalls.at(-1)).toBe(900);
+    expect(player.paused).toBe(false);
+
+    // Next (N) while playing jumps directly to fragment 1 and hides text
+    await controller.next();
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(1);
+    expect(controller.getSnapshot().isRevealed).toBe(false);
+    expect(player.seekCalls.at(-1)).toBe(3900);
+
+    // Previous (B) jumps back to fragment 0
+    await controller.previous();
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
+    expect(player.seekCalls.at(-1)).toBe(900);
+
+    // Previous (B) on fragment 0 replays fragment 0
+    await controller.previous();
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
+    expect(player.seekCalls.at(-1)).toBe(900);
+  });
+
+  it('restores subtitles and resets playbackRate to 1.0x when Practice Mode is turned OFF', () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      playbackRate: 0.85,
+    });
+
+    expect(subs.hidden).toBe(true);
+    expect(player.playbackRate).toBe(0.85);
+
+    controller.setPracticeEnabled(false);
+    expect(subs.hidden).toBe(false);
+    expect(player.playbackRate).toBe(1);
+
+    controller.setPracticeEnabled(true);
+    expect(subs.hidden).toBe(true);
+    expect(player.playbackRate).toBe(0.85);
+  });
+
+  it('nudges alignment +1 / -1 immediately and updates displayed transcript lines', () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs);
+
+    controller.setEpisodeData(EPISODE, LINES);
+    subs.emitFullTrack(CUES);
+    player.emitTime(1200);
+
+    expect(controller.getSnapshot().displayLines[0]?.text).toBe("There's nothing to tell!");
+
+    controller.nudgeAlignment(1);
+    expect(controller.getSnapshot().displayLines[0]?.text).toBe(
+      "He's just some guy I work with!",
+    );
+
+    controller.nudgeAlignment(-1);
+    expect(controller.getSnapshot().displayLines[0]?.text).toBe("There's nothing to tell!");
+  });
+
+  it('tracks visited history in DOM-fallback mode for previous navigation', async () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs);
+
+    controller.setEpisodeData(EPISODE, LINES);
+    subs.emitLiveCue(CUES[0]);
+    subs.emitLiveCue(CUES[1]);
+
+    expect(controller.getSnapshot().isFullTrackLoaded).toBe(false);
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(1);
+
+    await controller.previous();
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
+    expect(player.seekCalls.at(-1)).toBe(900);
+  });
+
+  it('surfaces missing_subtitles status when subtitles are unavailable', () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs);
+
+    controller.setEpisodeData(EPISODE, LINES);
+    subs.emitStatus('missing');
+    expect(controller.getSnapshot().status).toBe('missing_subtitles');
+
+    subs.emitStatus('available');
+    expect(controller.getSnapshot().status).toBe('ready');
+  });
+});
