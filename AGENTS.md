@@ -56,11 +56,16 @@ crazyforsubs/
 6. **Icons:** Never reference icon paths in `manifest.json` unless those exact PNG files exist in the build output. Omit icon fields until real assets are added.
 7. **Resilient Netflix Selectors:** Netflix updates CSS class names periodically. Prefer standard `<video>` elements and `data-uia` attributes where available, and always include clean fallbacks when hiding or observing native subtitles.
 
-## 5. Development & Verification Workflow
+## 5. Session Start & Linear Issue Workflow
 
-- Put pure logic in `src/domain/` and use-case orchestration in `src/application/`, covered by Vitest unit tests in `tests/` using in-memory test adapters.
-- Use strongly typed message contracts (in `src/adapters/chrome/messages.ts`) for all communication between `content`, `background`, and `sidepanel`.
-- After code changes, run:
-  - `npm test` (Vitest unit tests)
-  - `npm run build` (TypeScript type-check + Vite build to `dist/`)
-- Keep changes focused and atomic; do not leave dead code or unused dependencies.
+Before writing code in any new session, follow this exact order:
+
+1. Read `AGENTS.md` and `SPEC.md` first.
+2. Check the linear implementation plan in GitHub Project #4 (`https://github.com/users/bryanmg20/projects/4`) and open issues (`gh issue list --state open`).
+3. Work strictly **one issue at a time**: pick the lowest-numbered open issue whose `Depends on` issue is already closed, and stay strictly within that issue's scope.
+4. Put pure logic in `src/domain/` and use-case orchestration in `src/application/`, covered by Vitest unit tests in `tests/` using in-memory test adapters.
+5. Use strongly typed message contracts (in `src/adapters/chrome/messages.ts`) for all communication between `content`, `background`, and `sidepanel`.
+6. After code changes, run:
+   - `npm test` (Vitest unit tests)
+   - `npm run build` (TypeScript type-check + Vite build to `dist/`)
+7. Keep changes focused and atomic (no dead code or unused dependencies). Commit with a clear English message referencing the issue (e.g., `Closes #N`), and verify the issue is closed/updated in Project #4 before moving to the next issue.
