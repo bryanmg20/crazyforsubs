@@ -490,6 +490,7 @@ export class PracticeController {
         {
           part: this.episode?.part,
           similarityThreshold: 0.58,
+          ignoreDistancePenalty: true,
         },
         {
           start: 0,

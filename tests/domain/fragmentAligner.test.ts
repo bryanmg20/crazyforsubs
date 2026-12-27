@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   alignFragments,
+  alignSingleFragment,
   computeSimilarity,
   nudgeAnchor,
 } from '../../src/domain/fragmentAligner';
@@ -160,5 +161,110 @@ describe('fragmentAligner', () => {
     expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
     // First 3 attempts fail inside the narrow 25-line window -> recovery widens to +120 lines
     expect(aligned[4]).toMatchObject({ startLineIndex: 42, endLineIndex: 42, isFallback: false });
+  });
+
+  it('does not reject exact distant matches due to distancePenalty', () => {
+    const filler = Array.from(
+      { length: 260 },
+      (_, i) => `Filler line number ${i} from earlier scenes.`,
+    );
+    const lines = makeLines([...filler, 'Could I be wearing any more clothes?']);
+    const [fragment] = makeFragments(['Could I be wearing any more clothes?']);
+
+    const result = alignSingleFragment(
+      fragment,
+      lines,
+      0,
+      { similarityThreshold: 0.58, ignoreDistancePenalty: true },
+      { start: 0, end: lines.length - 1 },
+    );
+
+    expect(result.fragment).toMatchObject({
+      startLineIndex: 260,
+      endLineIndex: 260,
+      isFallback: false,
+    });
+    expect(result.score).toBe(1);
+  });
+
+  it('globally locks onto mid-episode segmented subtitles and back-fills short opening lines', () => {
+    const before = Array.from({ length: 150 }, (_, i) => `Earlier scene line ${i}.`);
+    const after = Array.from({ length: 145 }, (_, i) => `Later scene line ${i}.`);
+    const lines = makeLines([
+      ...before,
+      'Hey!',
+      'My eye is a 100% better.',
+      "They're still in my coat.",
+      ...after,
+    ]);
+
+    const fragments: PracticeFragment[] = [
+      {
+        id: 'f-0',
+        startTime: 433_000,
+        endTime: 433_600,
+        netflixText: 'Hey!',
+        startLineIndex: null,
+        endLineIndex: null,
+        isFallback: false,
+      },
+      {
+        id: 'f-1',
+        startTime: 434_000,
+        endTime: 436_000,
+        netflixText: 'My eye is a 100 percent better.',
+        startLineIndex: null,
+        endLineIndex: null,
+        isFallback: false,
+      },
+      {
+        id: 'f-2',
+        startTime: 436_200,
+        endTime: 437_800,
+        netflixText: "They're still in my coat.",
+        startLineIndex: null,
+        endLineIndex: null,
+        isFallback: false,
+      },
+    ];
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 150, endLineIndex: 150, isFallback: false });
+    expect(aligned[1]).toMatchObject({ startLineIndex: 151, endLineIndex: 151, isFallback: false });
+    expect(aligned[2]).toMatchObject({ startLineIndex: 152, endLineIndex: 152, isFallback: false });
+  });
+
+  it('re-locks cleanly across a >30s time jump between merged subtitle segments', () => {
+    const middle = Array.from({ length: 240 }, (_, i) => `Skipped middle dialogue ${i}.`);
+    const lines = makeLines([
+      'First scene opening line.',
+      ...middle,
+      'We were on a break for real this time!',
+    ]);
+
+    const fragments: PracticeFragment[] = [
+      {
+        id: 'f-0',
+        startTime: 2_000,
+        endTime: 4_000,
+        netflixText: 'First scene opening line.',
+        startLineIndex: null,
+        endLineIndex: null,
+        isFallback: false,
+      },
+      {
+        id: 'f-1',
+        startTime: 1_080_000,
+        endTime: 1_083_000,
+        netflixText: 'We were on a break for real this time!',
+        startLineIndex: null,
+        endLineIndex: null,
+        isFallback: false,
+      },
+    ];
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
+    expect(aligned[1]).toMatchObject({ startLineIndex: 241, endLineIndex: 241, isFallback: false });
   });
 });

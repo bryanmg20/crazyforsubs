@@ -7,6 +7,7 @@ export interface AlignOptions {
   forwardWindow?: number;
   maxSpan?: number;
   startPointer?: number;
+  ignoreDistancePenalty?: boolean;
 }
 
 export interface AlignResult {
@@ -23,6 +24,18 @@ const RECOVERY_FALLBACK_COUNT = 3;
 const RECOVERY_FORWARD_WINDOW = 120;
 const RECOVERY_BACKWARD_WINDOW = 10;
 const RECOVERY_THRESHOLD_MIN = 0.56;
+const GLOBAL_LOCK_THRESHOLD_MIN = 0.6;
+const GLOBAL_RELOCK_THRESHOLD_MIN = 0.62;
+const MID_EPISODE_START_MS = 45_000;
+const SEGMENT_JUMP_GAP_MS = 30_000;
+const MAX_DISTANCE_PENALTY = 0.05;
+const BACKFILL_LOOKBACK_FRAGMENTS = 5;
+const BACKFILL_LOOKBACK_LINES = 12;
+
+function isDistinctiveForGlobalLock(text: string): boolean {
+  const norm = normalizeForAlignment(text);
+  return tokenize(norm).length >= 3;
+}
 
 export function normalizeForAlignment(text: string): string {
   return text
@@ -177,7 +190,8 @@ export function alignSingleFragment(
   const winEnd =
     windowOverride?.end ?? Math.min(lines.length - 1, Math.max(0, pointer) + forward);
 
-  let bestScore = 0;
+  let bestSelectionScore = -Infinity;
+  let bestMatchScore = 0;
   let bestStart = -1;
   let bestEnd = -1;
 
@@ -188,19 +202,27 @@ export function alignSingleFragment(
       const rawScore = computeSimilarity(fragment.netflixText, combinedText);
       // Lightly prefer single-line matches unless a multi-line span improves score meaningfully
       const spanPenalty = span * 0.03;
-      // Lightly prefer closer matches to the current pointer when scores tie
-      const distancePenalty = Math.max(0, start - pointer) * 0.002;
-      const adjustedScore = rawScore - spanPenalty - distancePenalty;
+      const matchScore = rawScore - spanPenalty;
+      // Use a small, capped distance penalty only as a tie-breaker so wide/full searches
+      // never reject a real match far from the pointer.
+      const distancePenalty = options?.ignoreDistancePenalty
+        ? 0
+        : Math.min(MAX_DISTANCE_PENALTY, Math.max(0, start - pointer) * 0.0015);
+      const selectionScore = matchScore - distancePenalty;
 
-      if (adjustedScore > bestScore || (adjustedScore === bestScore && rawScore > 0 && span < bestEnd - bestStart)) {
-        bestScore = adjustedScore;
+      if (
+        selectionScore > bestSelectionScore ||
+        (selectionScore === bestSelectionScore && rawScore > 0 && span < bestEnd - bestStart)
+      ) {
+        bestSelectionScore = selectionScore;
+        bestMatchScore = matchScore;
         bestStart = start;
         bestEnd = start + span;
       }
     }
   }
 
-  if (bestStart >= 0 && bestScore >= threshold) {
+  if (bestStart >= 0 && bestMatchScore >= threshold) {
     return {
       fragment: {
         ...fragment,
@@ -209,7 +231,7 @@ export function alignSingleFragment(
         isFallback: false,
       },
       nextPointer: Math.min(lines.length - 1, bestEnd + 1),
-      score: bestScore,
+      score: bestMatchScore,
     };
   }
 
@@ -222,7 +244,7 @@ export function alignSingleFragment(
       isFallback: true,
     },
     nextPointer: pointer,
-    score: bestScore,
+    score: bestMatchScore,
   };
 }
 
@@ -236,34 +258,125 @@ export function alignFragments(
   }
 
   const aligned: PracticeFragment[] = [];
+  const baseThreshold = options?.similarityThreshold ?? DEFAULT_THRESHOLD;
+  const globalFloor = options?.part === 2 ? Math.floor(lines.length * 0.35) : 0;
+  const isMidEpisodeStart =
+    typeof options?.startPointer !== 'number' &&
+    (fragments[0]?.startTime ?? 0) >= MID_EPISODE_START_MS;
+
   let pointer =
     typeof options?.startPointer === 'number'
       ? Math.max(0, Math.min(lines.length - 1, options.startPointer))
-      : options?.part === 2
-        ? Math.floor(lines.length * 0.35)
-        : 0;
+      : globalFloor;
   let hasMatchedAny = typeof options?.startPointer === 'number';
   let consecutiveFallbacks = 0;
-  const baseThreshold = options?.similarityThreshold ?? DEFAULT_THRESHOLD;
 
-  for (const fragment of fragments) {
-    let windowOverride = hasMatchedAny ? undefined : getInitialWindow(lines.length, options);
-    let effectiveOptions = options;
+  for (let i = 0; i < fragments.length; i += 1) {
+    const fragment = fragments[i];
+    const prevFrag = i > 0 ? fragments[i - 1] : null;
+    const hasSegmentJump =
+      prevFrag !== null && fragment.startTime - prevFrag.endTime > SEGMENT_JUMP_GAP_MS;
 
-    // After repeated consecutive fallbacks (e.g. DVD vs. broadcast cut scene >25 lines),
-    // widen the search window with a stricter threshold to re-lock cleanly.
-    if (hasMatchedAny && consecutiveFallbacks >= RECOVERY_FALLBACK_COUNT && lines.length > 0) {
-      windowOverride = {
-        start: Math.max(0, pointer - RECOVERY_BACKWARD_WINDOW),
-        end: Math.min(lines.length - 1, pointer + RECOVERY_FORWARD_WINDOW),
-      };
-      effectiveOptions = {
-        ...options,
-        similarityThreshold: Math.max(baseThreshold, RECOVERY_THRESHOLD_MIN),
-      };
+    let result: AlignResult;
+
+    if (!hasMatchedAny) {
+      // Try normal opening window first unless subtitles clearly begin mid-episode
+      result = !isMidEpisodeStart
+        ? alignSingleFragment(fragment, lines, pointer, options, getInitialWindow(lines.length, options))
+        : {
+            fragment: { ...fragment, startLineIndex: null, endLineIndex: null, isFallback: true },
+            nextPointer: pointer,
+            score: 0,
+          };
+
+      if (result.fragment.isFallback && lines.length > 0 && isDistinctiveForGlobalLock(fragment.netflixText)) {
+        const globalAttempt = alignSingleFragment(
+          fragment,
+          lines,
+          globalFloor,
+          {
+            ...options,
+            similarityThreshold: Math.max(baseThreshold, GLOBAL_LOCK_THRESHOLD_MIN),
+            ignoreDistancePenalty: true,
+          },
+          {
+            start: globalFloor,
+            end: lines.length - 1,
+          },
+        );
+        if (!globalAttempt.fragment.isFallback) {
+          result = globalAttempt;
+
+          // Back-fill short fallback fragments immediately preceding the global anchor
+          const anchorStart = result.fragment.startLineIndex;
+          if (anchorStart !== null) {
+            let backfillLimit = anchorStart - 1;
+            for (let j = i - 1; j >= Math.max(0, i - BACKFILL_LOOKBACK_FRAGMENTS); j -= 1) {
+              if (!aligned[j].isFallback || backfillLimit < 0) {
+                break;
+              }
+              const backfillStart = Math.max(0, backfillLimit - BACKFILL_LOOKBACK_LINES);
+              const backfill = alignSingleFragment(
+                fragments[j],
+                lines,
+                backfillLimit,
+                { ...options, ignoreDistancePenalty: true },
+                { start: backfillStart, end: backfillLimit },
+              );
+              if (!backfill.fragment.isFallback && backfill.fragment.startLineIndex !== null) {
+                aligned[j] = backfill.fragment;
+                backfillLimit = backfill.fragment.startLineIndex - 1;
+              }
+            }
+          }
+        }
+      }
+    } else if (hasSegmentJump || consecutiveFallbacks >= RECOVERY_FALLBACK_COUNT) {
+      // Wide forward recovery first (handles cut scenes >25 lines and moderate skips)
+      result = alignSingleFragment(
+        fragment,
+        lines,
+        pointer,
+        {
+          ...options,
+          similarityThreshold: Math.max(baseThreshold, RECOVERY_THRESHOLD_MIN),
+          ignoreDistancePenalty: true,
+        },
+        {
+          start: Math.max(0, pointer - RECOVERY_BACKWARD_WINDOW),
+          end: Math.min(lines.length - 1, pointer + RECOVERY_FORWARD_WINDOW),
+        },
+      );
+
+      // If still unmatched on a segment jump or sustained drift, do a full-transcript re-lock
+      if (
+        result.fragment.isFallback &&
+        (hasSegmentJump || consecutiveFallbacks >= RECOVERY_FALLBACK_COUNT + 1) &&
+        lines.length > 0 &&
+        isDistinctiveForGlobalLock(fragment.netflixText)
+      ) {
+        const relock = alignSingleFragment(
+          fragment,
+          lines,
+          0,
+          {
+            ...options,
+            similarityThreshold: Math.max(baseThreshold, GLOBAL_RELOCK_THRESHOLD_MIN),
+            ignoreDistancePenalty: true,
+          },
+          {
+            start: 0,
+            end: lines.length - 1,
+          },
+        );
+        if (!relock.fragment.isFallback) {
+          result = relock;
+        }
+      }
+    } else {
+      result = alignSingleFragment(fragment, lines, pointer, options);
     }
 
-    const result = alignSingleFragment(fragment, lines, pointer, effectiveOptions, windowOverride);
     aligned.push(result.fragment);
     if (!result.fragment.isFallback) {
       hasMatchedAny = true;
