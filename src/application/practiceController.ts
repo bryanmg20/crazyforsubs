@@ -234,9 +234,9 @@ export class PracticeController {
     if (this.settings.hideText) {
       this.isRevealed = false;
     }
-    this.lastAutoPausedFragmentId = null;
 
     if (this.isFullTrackLoaded && this.fragments.length > 0) {
+      const prevFragment = this.fragments[this.currentFragmentIndex];
       const nextIndex =
         this.currentFragmentIndex < 0
           ? 0
@@ -244,6 +244,7 @@ export class PracticeController {
 
       if (!this.isPaused) {
         // Playing with full track loaded -> jump directly to the next fragment start
+        this.lastAutoPausedFragmentId = null;
         const target = this.fragments[nextIndex];
         this.currentFragmentIndex = nextIndex;
         await this.player.seek(Math.max(0, target.startTime - REPEAT_LEAD_IN_MS));
@@ -253,7 +254,9 @@ export class PracticeController {
         return;
       }
 
-      // Paused -> advance into next fragment and resume playback
+      // Paused -> preserve lastAutoPausedFragmentId so crossing the silence gap
+      // does not re-trigger auto-pause on the fragment we just left.
+      this.lastAutoPausedFragmentId = prevFragment?.id ?? this.lastAutoPausedFragmentId;
       if (this.currentFragmentIndex < this.fragments.length - 1) {
         this.currentFragmentIndex = nextIndex;
       }
@@ -264,6 +267,7 @@ export class PracticeController {
     }
 
     // DOM-fallback mode: resume playback
+    this.lastAutoPausedFragmentId = null;
     await this.player.play();
     this.isPaused = false;
     this.emit();
@@ -493,6 +497,15 @@ export class PracticeController {
 
     if (matchedIndex === -1) {
       matchedIndex = this.fragments.length - 1;
+    }
+
+    // Keep index on the next fragment while crossing the gap after auto-pausing
+    if (
+      matchedIndex >= 0 &&
+      this.fragments[matchedIndex]?.id === this.lastAutoPausedFragmentId &&
+      this.currentFragmentIndex === matchedIndex + 1
+    ) {
+      return false;
     }
 
     if (matchedIndex !== this.currentFragmentIndex) {

@@ -236,6 +236,43 @@ describe('PracticeController', () => {
     expect(player.seekCalls.at(-1)).toBe(900);
   });
 
+  it('does not re-pause across silence gap when resuming with next()', async () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      endBufferMs: 200,
+    });
+
+    controller.setEpisodeData(EPISODE, LINES);
+    subs.emitFullTrack(CUES);
+    await player.play();
+
+    player.emitTime(1500);
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
+
+    // Auto-pause at fragment 0 end + buffer (2500 + 200 = 2700)
+    player.emitTime(2750);
+    expect(player.pauseCalls).toBe(1);
+    expect(controller.getSnapshot().isPaused).toBe(true);
+
+    // Resume into fragment 1 and cross the gap (2900ms, 3500ms, 4200ms)
+    await controller.next();
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(1);
+    expect(player.paused).toBe(false);
+
+    player.emitTime(2900);
+    player.emitTime(3500);
+    player.emitTime(4200);
+    expect(player.pauseCalls).toBe(1);
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(1);
+
+    // Auto-pause triggers cleanly at fragment 1 end + buffer (5500 + 200 = 5700)
+    player.emitTime(5750);
+    expect(player.pauseCalls).toBe(2);
+    expect(controller.getSnapshot().isPaused).toBe(true);
+  });
+
   it('surfaces missing_subtitles status when subtitles are unavailable', () => {
     const player = new FakePlayer();
     const subs = new FakeSubtitleSource();
