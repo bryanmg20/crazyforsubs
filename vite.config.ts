@@ -15,6 +15,14 @@ function copyManifestPlugin(): Plugin {
       const distDir = resolve(__dirname, 'dist');
       mkdirSync(distDir, { recursive: true });
       copyFileSync(resolve(__dirname, 'manifest.json'), resolve(distDir, 'manifest.json'));
+
+      const iconsSrcDir = resolve(__dirname, 'icons');
+      const iconsDistDir = resolve(distDir, 'icons');
+      mkdirSync(iconsDistDir, { recursive: true });
+      for (const size of [16, 32, 48, 128]) {
+        const fileName = `icon-${size}.png`;
+        copyFileSync(resolve(iconsSrcDir, fileName), resolve(iconsDistDir, fileName));
+      }
     },
   };
 }
