@@ -18,15 +18,16 @@ const OVERLAY_CSS = `
 .cue-box {
   display: inline-block;
   max-width: 100%;
-  padding: 6px 14px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.72);
+  padding: 0;
+  background: transparent;
   color: #ffffff;
   font-family: 'Netflix Sans', 'Helvetica Neue', system-ui, -apple-system, sans-serif;
   font-size: clamp(18px, 2.5vw, 34px);
   font-weight: 600;
   line-height: 1.35;
-  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95);
+  paint-order: stroke fill;
+  -webkit-text-stroke: 1px rgba(0, 0, 0, 0.85);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
   overflow-wrap: anywhere;
 }
 
