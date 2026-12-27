@@ -473,4 +473,36 @@ describe('PracticeController', () => {
       'Wait up!',
     ]);
   });
+
+  it('locks onto the right transcript line when scrubbing mid-episode in DOM-fallback mode', () => {
+    const filler = Array.from({ length: 80 }, (_, i) => ({
+      index: i,
+      speaker: 'Ross',
+      text: `Earlier episode line number ${i} about dinosaurs.`,
+    }));
+    const targetLines: TranscriptLine[] = [
+      ...filler,
+      { index: 80, speaker: 'Rachel', text: 'My eye is a 100% better.' },
+      { index: 81, speaker: 'Monica', text: "They're still in my coat." },
+    ];
+
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      mode: 'watch',
+    });
+
+    controller.setEpisodeData(EPISODE, targetLines);
+    // User scrubbed straight to 7:13 (433s) without TTML full track loaded
+    subs.emitLiveCue({ startTime: 433000, endTime: 435000, text: 'My eye is a 100 percent better.' });
+    expect(controller.getSnapshot().currentFragment?.isFallback).toBe(false);
+    expect(controller.getSnapshot().currentFragment?.startLineIndex).toBe(80);
+    expect(controller.getSnapshot().activeDisplayLines[0]?.text).toBe('My eye is a 100% better.');
+
+    // SDH-only live cue clears active state cleanly
+    subs.emitLiveCue({ startTime: 435500, endTime: 436500, text: '[laughs]' });
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(false);
+    expect(controller.getSnapshot().activeDisplayLines).toEqual([]);
+  });
 });

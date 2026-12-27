@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractTtmlDocumentsFromBinary,
   isEnglishTtml,
   parseTtml,
   parseTtmlTimestampMs,
+  parseWebVtt,
 } from '../../src/adapters/netflix/ttmlParser';
 
 describe('ttmlParser', () => {
@@ -70,6 +72,53 @@ describe('ttmlParser', () => {
     expect(parseTtml(xml)).toEqual([
       { startTime: 10000, endTime: 13000, text: 'My eye is a 100% better.' },
       { startTime: 10500, endTime: 11700, text: 'Really?' },
+    ]);
+  });
+
+  it('parses UTF-8 BOM and namespace-prefixed <tt:p> TTML', () => {
+    const xml = `\uFEFF<?xml version="1.0"?>
+      <tt:tt lang="en-US" xmlns:tt="http://www.w3.org/ns/ttml">
+        <tt:body><tt:div>
+          <tt:p begin="00:00:02.000" end="00:00:03.500">Hi<tt:br/>Rachel!</tt:p>
+        </tt:div></tt:body>
+      </tt:tt>`;
+
+    expect(isEnglishTtml(xml)).toBe(true);
+    expect(parseTtml(xml)).toEqual([{ startTime: 2000, endTime: 3500, text: 'Hi Rachel!' }]);
+  });
+
+  it('extracts embedded TTML XML from ISOBMFF stpp binary MP4 buffers', () => {
+    const xml =
+      '<tt xml:lang="en"><body><div><p begin="00:01:00.000" end="00:01:02.000">We were on a break!</p></div></body></tt>';
+    const encoder = new TextEncoder();
+    const prefix = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x6d, 0x64, 0x61, 0x74]);
+    const xmlBytes = encoder.encode(xml);
+    const suffix = new Uint8Array([0x00, 0x00, 0x00, 0x00]);
+    const combined = new Uint8Array(prefix.length + xmlBytes.length + suffix.length);
+    combined.set(prefix, 0);
+    combined.set(xmlBytes, prefix.length);
+    combined.set(suffix, prefix.length + xmlBytes.length);
+
+    const docs = extractTtmlDocumentsFromBinary(combined.buffer);
+    expect(docs).toHaveLength(1);
+    expect(parseTtml(docs[0])).toEqual([
+      { startTime: 60000, endTime: 62000, text: 'We were on a break!' },
+    ]);
+  });
+
+  it('parses WebVTT cues with MM:SS.mmm and HH:MM:SS.mmm timestamps', () => {
+    const vtt = `WEBVTT
+
+00:12.500 --> 00:15.000
+<v Rachel>My eye is a</v>
+100% better.
+
+00:01:05.000 --> 00:01:07.250
+<i>Really?</i>
+`;
+    expect(parseWebVtt(vtt)).toEqual([
+      { startTime: 12500, endTime: 15000, text: 'My eye is a 100% better.' },
+      { startTime: 65000, endTime: 67250, text: 'Really?' },
     ]);
   });
 });

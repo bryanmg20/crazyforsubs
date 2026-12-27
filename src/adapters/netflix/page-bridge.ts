@@ -9,10 +9,16 @@ import {
   extractEpisodeFromVideoMetadata,
   indexAllEpisodesFromMetadata,
 } from './netflixMetadataParser';
-import { isEnglishTtml, parseTtml } from './ttmlParser';
+import {
+  extractTtmlDocumentsFromBinary,
+  isEnglishTtml,
+  parseTtml,
+  parseWebVtt,
+} from './ttmlParser';
 
 interface BridgeWindow extends Window {
   __crazyForSubsBridgeInstalled?: boolean;
+  __crazyForSubsDebug?: () => Record<string, unknown>;
   netflix?: {
     appContext?: {
       state?: {
@@ -58,7 +64,10 @@ if (!win.__crazyForSubsBridgeInstalled) {
 
   let cachedVideoId: string | null = null;
   let cachedCues: SubtitleCue[] = [];
+  let lastSubtitleFormat: 'ttml' | 'stpp' | 'webvtt' | null = null;
+  let lastSubtitleUrl: string | null = null;
   const cachedMetadataByVideoId = new Map<string, Partial<NetflixBridgeMetadata>>();
+  const MAX_SUBTITLE_BINARY_BYTES = 512_000;
 
   const postToContent = (message: BridgeToContentMessage): void => {
     try {
@@ -327,24 +336,14 @@ if (!win.__crazyForSubsBridgeInstalled) {
     return merged;
   };
 
-  const inspectPotentialTtml = (text: string, url: string): void => {
-    if (!text || text.length < 40) {
-      return;
-    }
-    const looksLikeTtml =
-      (text.includes('<tt') && text.includes('</tt>')) ||
-      (/timedtext|nflxvideo|subtitle/i.test(url) && text.includes('<p ') && text.includes('begin='));
-    if (!looksLikeTtml) {
-      return;
-    }
-    if (!isEnglishTtml(text)) {
-      return;
-    }
-    const cues = parseTtml(text);
+  const publishCues = (
+    cues: SubtitleCue[],
+    format: 'ttml' | 'stpp' | 'webvtt',
+    url: string,
+  ): void => {
     if (cues.length === 0) {
       return;
     }
-
     const videoId = getVideoIdFromUrl();
     if (videoId === cachedVideoId && cachedCues.length > 0) {
       cachedCues = mergeCues(cachedCues, cues);
@@ -352,6 +351,8 @@ if (!win.__crazyForSubsBridgeInstalled) {
       cachedVideoId = videoId;
       cachedCues = cues;
     }
+    lastSubtitleFormat = format;
+    lastSubtitleUrl = url.slice(0, 140);
 
     postToContent({
       source: BRIDGE_SOURCE,
@@ -359,6 +360,63 @@ if (!win.__crazyForSubsBridgeInstalled) {
       videoId,
       cues: cachedCues,
     });
+  };
+
+  const inspectPotentialSubtitleText = (
+    text: string,
+    url: string,
+    formatHint: 'ttml' | 'stpp' = 'ttml',
+  ): void => {
+    if (!text || text.length < 40) {
+      return;
+    }
+
+    if (/^\uFEFF?\s*WEBVTT\b/i.test(text)) {
+      const cues = parseWebVtt(text);
+      publishCues(cues, 'webvtt', url);
+      return;
+    }
+
+    const looksLikeTtml =
+      /<(?:[a-z0-9_-]+:)?tt\b/i.test(text) ||
+      (/timedtext|nflxvideo|subtitle/i.test(url) && /<(?:[a-z0-9_-]+:)?p\s+[^>]*begin=/i.test(text));
+    if (!looksLikeTtml) {
+      return;
+    }
+    if (!isEnglishTtml(text)) {
+      return;
+    }
+    const cues = parseTtml(text);
+    publishCues(cues, formatHint, url);
+  };
+
+  const inspectPotentialSubtitleBuffer = (buffer: ArrayBuffer, url: string): void => {
+    if (!buffer || buffer.byteLength < 40 || buffer.byteLength > MAX_SUBTITLE_BINARY_BYTES) {
+      return;
+    }
+
+    const docs = extractTtmlDocumentsFromBinary(buffer);
+    if (docs.length > 0) {
+      const collected: SubtitleCue[] = [];
+      const firstByte = firstNonWhitespaceByte(buffer);
+      const format: 'ttml' | 'stpp' = firstByte === 0x3c || firstByte === 0xef ? 'ttml' : 'stpp';
+      for (const doc of docs) {
+        if (!isEnglishTtml(doc)) {
+          continue;
+        }
+        collected.push(...parseTtml(doc));
+      }
+      if (collected.length > 0) {
+        publishCues(collected, format, url);
+      }
+      return;
+    }
+
+    // Check WebVTT delivered as ArrayBuffer
+    const decoded = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+    if (/^\uFEFF?\s*WEBVTT\b/i.test(decoded)) {
+      publishCues(parseWebVtt(decoded), 'webvtt', url);
+    }
   };
 
   const firstNonWhitespaceByte = (buffer: ArrayBuffer): number => {
@@ -372,6 +430,15 @@ if (!win.__crazyForSubsBridgeInstalled) {
     return -1;
   };
 
+  win.__crazyForSubsDebug = () => ({
+    videoId: getVideoIdFromUrl(),
+    cachedVideoId,
+    cachedCuesCount: cachedCues.length,
+    lastSubtitleFormat,
+    lastSubtitleUrl,
+    metadata: readMetadata(),
+  });
+
   // Intercept window.fetch safely without disrupting Netflix requests
   const originalFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -379,18 +446,25 @@ if (!win.__crazyForSubsBridgeInstalled) {
     try {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const contentType = response.headers.get('content-type') ?? '';
+      const contentLength = Number.parseInt(response.headers.get('content-length') ?? '0', 10);
+      const isSmallEnoughForSubs =
+        !Number.isFinite(contentLength) || contentLength === 0 || contentLength <= MAX_SUBTITLE_BINARY_BYTES;
       const maybeSubtitle =
-        /xml|ttml|dfxp|text/i.test(contentType) || /timedtext|nflxvideo|\?o=/i.test(url);
+        isSmallEnoughForSubs &&
+        (/xml|ttml|dfxp|vtt|text/i.test(contentType) || /timedtext|nflxvideo|\?o=/i.test(url));
       const maybeMetadata = /\/metadata\b/i.test(url) || /json/i.test(contentType);
 
       if ((maybeSubtitle || maybeMetadata) && response.ok) {
         const cloned = response.clone();
-        const text = await cloned.text();
-        if (maybeSubtitle) {
-          inspectPotentialTtml(text, url);
-        }
         if (maybeMetadata) {
+          const text = await cloned.text();
           inspectPotentialMetadataJson(text, url);
+          if (maybeSubtitle) {
+            inspectPotentialSubtitleText(text, url);
+          }
+        } else if (maybeSubtitle) {
+          const buffer = await cloned.arrayBuffer();
+          inspectPotentialSubtitleBuffer(buffer, url);
         }
       }
     } catch {
@@ -399,7 +473,7 @@ if (!win.__crazyForSubsBridgeInstalled) {
     return response;
   };
 
-  // Intercept XMLHttpRequest safely (including arraybuffer timedtext / metadata responses)
+  // Intercept XMLHttpRequest safely (text, json, arraybuffer/stpp, blob, document)
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
 
@@ -426,24 +500,30 @@ if (!win.__crazyForSubsBridgeInstalled) {
           cacheMetadataObject(this.response);
           return;
         }
+        if (this.responseType === 'document' && this.responseXML) {
+          const serialized = new XMLSerializer().serializeToString(this.responseXML);
+          inspectPotentialSubtitleText(serialized, url);
+          return;
+        }
         if (this.responseType === '' || this.responseType === 'text') {
-          inspectPotentialTtml(this.responseText, url);
+          inspectPotentialSubtitleText(this.responseText, url);
           inspectPotentialMetadataJson(this.responseText, url);
           return;
         }
         if (
           this.responseType === 'arraybuffer' &&
           this.response instanceof ArrayBuffer &&
-          this.response.byteLength >= 40 &&
-          this.response.byteLength <= 4_000_000
+          this.response.byteLength >= 40
         ) {
-          const firstByte = firstNonWhitespaceByte(this.response);
-          if (firstByte === 0x3c) {
-            const decoded = new TextDecoder('utf-8').decode(this.response);
-            inspectPotentialTtml(decoded, url);
-          } else if (firstByte === 0x7b && /\/metadata\b/i.test(url)) {
-            const decoded = new TextDecoder('utf-8').decode(this.response);
-            inspectPotentialMetadataJson(decoded, url);
+          if (this.response.byteLength <= MAX_SUBTITLE_BINARY_BYTES) {
+            inspectPotentialSubtitleBuffer(this.response, url);
+          }
+          if (this.response.byteLength <= 4_000_000 && /\/metadata\b/i.test(url)) {
+            const firstByte = firstNonWhitespaceByte(this.response);
+            if (firstByte === 0x7b) {
+              const decoded = new TextDecoder('utf-8').decode(this.response);
+              inspectPotentialMetadataJson(decoded, url);
+            }
           }
           return;
         }
@@ -451,13 +531,13 @@ if (!win.__crazyForSubsBridgeInstalled) {
           this.responseType === 'blob' &&
           this.response instanceof Blob &&
           this.response.size >= 40 &&
-          this.response.size <= 4_000_000 &&
-          /timedtext|nflxvideo|subtitle/i.test(url)
+          this.response.size <= MAX_SUBTITLE_BINARY_BYTES &&
+          /timedtext|nflxvideo|subtitle|\?o=/i.test(url)
         ) {
           void (async () => {
             try {
-              const text = await this.response.text();
-              inspectPotentialTtml(text, url);
+              const buffer = await this.response.arrayBuffer();
+              inspectPotentialSubtitleBuffer(buffer, url);
             } catch {
               // Ignore blob decode errors
             }

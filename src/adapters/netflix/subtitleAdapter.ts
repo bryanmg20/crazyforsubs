@@ -17,19 +17,29 @@ const HIDE_SUBTITLES_CSS = `
 }
 `;
 
-function extractTimedText(container: Element): string {
-  const blockNodes = container.querySelectorAll('.player-timedtext-text-container');
-  const targets = blockNodes.length > 0 ? [...blockNodes] : [container];
+function extractTimedTextFromContainers(): string {
+  const containers = document.querySelectorAll('[data-uia="player-timedtext"], .player-timedtext');
+  if (containers.length === 0) {
+    return '';
+  }
+
+  const seen = new Set<string>();
   const parts: string[] = [];
 
-  for (const node of targets) {
-    const clone = node.cloneNode(true) as Element;
-    for (const br of clone.querySelectorAll('br')) {
-      br.replaceWith(' ');
-    }
-    const piece = (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
-    if (piece) {
-      parts.push(piece);
+  for (const container of containers) {
+    const blockNodes = container.querySelectorAll('.player-timedtext-text-container');
+    const targets = blockNodes.length > 0 ? [...blockNodes] : [container];
+
+    for (const node of targets) {
+      const clone = node.cloneNode(true) as Element;
+      for (const br of clone.querySelectorAll('br')) {
+        br.replaceWith(' ');
+      }
+      const piece = (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (piece && !seen.has(piece)) {
+        seen.add(piece);
+        parts.push(piece);
+      }
     }
   }
 
@@ -37,6 +47,7 @@ function extractTimedText(container: Element): string {
 }
 
 const MISSING_SUBTITLES_DELAY_MS = 5000;
+const DOM_POLL_INTERVAL_MS = 100;
 
 export class NetflixSubtitleAdapter implements SubtitleSourcePort {
   private hasFullTrack = false;
@@ -50,6 +61,7 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
   private readonly statusHandlers = new Set<(status: SubtitleTrackAvailability) => void>();
 
   private readonly domObserver: MutationObserver;
+  private readonly domPollTimer: number;
 
   private readonly handleWindowMessage = (event: MessageEvent): void => {
     if (event.source !== window || !isBridgeMessage(event.data)) {
@@ -93,6 +105,16 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
         characterData: true,
       });
     }
+
+    this.domPollTimer = window.setInterval(() => {
+      if (this.hasFullTrack) {
+        return;
+      }
+      const video = document.querySelector<HTMLVideoElement>('video');
+      if (video && !video.paused) {
+        this.handleDomMutation();
+      }
+    }, DOM_POLL_INTERVAL_MS);
 
     this.scheduleMissingSubtitlesCheck();
   }
@@ -146,6 +168,7 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
   dispose(): void {
     window.removeEventListener('message', this.handleWindowMessage);
     this.domObserver.disconnect();
+    window.clearInterval(this.domPollTimer);
     this.clearMissingTimer();
     const existing = document.getElementById(HIDE_STYLE_ID);
     existing?.remove();
@@ -182,14 +205,7 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
       return;
     }
 
-    const container =
-      document.querySelector('[data-uia="player-timedtext"]') ??
-      document.querySelector('.player-timedtext');
-    if (!container) {
-      return;
-    }
-
-    const rawText = extractTimedText(container);
+    const rawText = extractTimedTextFromContainers();
     if (!rawText) {
       if (this.lastLiveText) {
         this.lastLiveText = '';

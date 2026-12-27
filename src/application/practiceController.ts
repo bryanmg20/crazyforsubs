@@ -42,6 +42,7 @@ export class PracticeController {
 
   private lastAutoPausedFragmentId: string | null = null;
   private livePointer = 0;
+  private liveConsecutiveFallbacks = 0;
   private liveHistory: PracticeFragment[] = [];
   private liveHistoryCursor = -1;
 
@@ -139,6 +140,7 @@ export class PracticeController {
 
     if (isNewEpisode) {
       this.livePointer = episode.part === 2 ? Math.floor(lines.length * 0.35) : 0;
+      this.liveConsecutiveFallbacks = 0;
       this.liveHistory = [];
       this.liveHistoryCursor = -1;
       this.lastAutoPausedFragmentId = null;
@@ -415,7 +417,10 @@ export class PracticeController {
         ? alignFragments(grouped, this.transcriptLines, { part: this.episode?.part })
         : grouped;
     this.isFullTrackLoaded = this.fragments.length > 0;
-    this.syncCurrentFragmentToTime(this.player.getCurrentTimeMs());
+    const nowMs = this.player.getCurrentTimeMs();
+    this.syncCurrentFragmentToTime(nowMs);
+    this.activeFragmentIndices = this.computeActiveFragmentIndices(nowMs);
+    this.isFragmentActiveNow = this.activeFragmentIndices.length > 0;
   }
 
   private handleLiveCue(cue: SubtitleCue | null): void {
@@ -433,6 +438,10 @@ export class PracticeController {
 
     const cleaned = cleanNetflixCueText(cue.text);
     if (!cleaned) {
+      if (this.isFragmentActiveNow) {
+        this.isFragmentActiveNow = false;
+        this.emit();
+      }
       return;
     }
 
@@ -458,15 +467,45 @@ export class PracticeController {
       isFallback: false,
     };
 
-    const aligned =
+    let aligned =
       this.transcriptLines.length > 0
         ? alignSingleFragment(draft, this.transcriptLines, this.livePointer, {
             part: this.episode?.part,
           })
         : { fragment: { ...draft, isFallback: true }, nextPointer: this.livePointer, score: 0 };
 
+    // In DOM-fallback mode, if user scrubbed into mid-episode (or drifted), run a
+    // full-transcript high-confidence search to lock onto the exact spoken line.
+    const shouldFullRecover =
+      this.transcriptLines.length > 0 &&
+      aligned.fragment.isFallback &&
+      (this.liveConsecutiveFallbacks >= 1 ||
+        (this.liveHistory.length === 0 && cue.startTime >= 30_000));
+
+    if (shouldFullRecover) {
+      const recovered = alignSingleFragment(
+        draft,
+        this.transcriptLines,
+        0,
+        {
+          part: this.episode?.part,
+          similarityThreshold: 0.58,
+        },
+        {
+          start: 0,
+          end: this.transcriptLines.length - 1,
+        },
+      );
+      if (!recovered.fragment.isFallback) {
+        aligned = recovered;
+      }
+    }
+
     if (!aligned.fragment.isFallback) {
       this.livePointer = aligned.nextPointer;
+      this.liveConsecutiveFallbacks = 0;
+    } else {
+      this.liveConsecutiveFallbacks += 1;
     }
 
     this.liveHistory.push(aligned.fragment);

@@ -2,6 +2,7 @@ import type { SubtitleCue } from '../../domain/models';
 
 const DEFAULT_TICK_RATE = 10_000_000;
 const DEFAULT_FRAME_RATE = 23.976;
+const MAX_SUBTITLE_BINARY_BYTES = 512_000;
 
 const XML_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -34,17 +35,22 @@ function getAttribute(attrs: string, name: string): string | null {
   return match ? match[1].trim() : null;
 }
 
+function stripBom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
 export function isEnglishTtml(xml: string): boolean {
   if (!xml || typeof xml !== 'string') {
     return false;
   }
 
-  const ttTagMatch = xml.match(/<tt\b([^>]*)>/i);
+  const cleaned = stripBom(xml);
+  const ttTagMatch = cleaned.match(/<(?:[a-z0-9_-]+:)?tt\b([^>]*)>/i);
   if (!ttTagMatch) {
     return false;
   }
 
-  const lang = getAttribute(ttTagMatch[1], 'xml:lang');
+  const lang = getAttribute(ttTagMatch[1], 'xml:lang') ?? getAttribute(ttTagMatch[1], 'lang');
   if (!lang) {
     // Some TTML payloads omit xml:lang; allow them and rely on caller/URL context.
     return true;
@@ -101,7 +107,16 @@ export function parseTtmlTimestampMs(
       subMs = frameRate > 0 ? (frames / frameRate) * 1000 : 0;
     }
 
-    return Math.round(((hours * 3600 + minutes * 60 + seconds) * 1000) + subMs);
+    return Math.round((hours * 3600 + minutes * 60 + seconds) * 1000 + subMs);
+  }
+
+  // Short WebVTT clock time: "MM:SS.mmm"
+  const shortClockMatch = value.match(/^(\d{2}):(\d{2})\.(\d+)$/);
+  if (shortClockMatch) {
+    const minutes = Number.parseInt(shortClockMatch[1], 10);
+    const seconds = Number.parseInt(shortClockMatch[2], 10);
+    const subMs = Number.parseFloat(`0.${shortClockMatch[3]}`) * 1000;
+    return Math.round((minutes * 60 + seconds) * 1000 + subMs);
   }
 
   return null;
@@ -112,21 +127,24 @@ export function parseTtml(xml: string): SubtitleCue[] {
     return [];
   }
 
-  const ttTagMatch = xml.match(/<tt\b([^>]*)>/i);
+  const cleaned = stripBom(xml);
+  const ttTagMatch = cleaned.match(/<(?:[a-z0-9_-]+:)?tt\b([^>]*)>/i);
   const ttAttrs = ttTagMatch ? ttTagMatch[1] : '';
   const tickRateAttr = getAttribute(ttAttrs, 'ttp:tickRate');
   const frameRateAttr = getAttribute(ttAttrs, 'ttp:frameRate');
 
-  const tickRate = tickRateAttr ? Number.parseFloat(tickRateAttr) || DEFAULT_TICK_RATE : DEFAULT_TICK_RATE;
+  const tickRate = tickRateAttr
+    ? Number.parseFloat(tickRateAttr) || DEFAULT_TICK_RATE
+    : DEFAULT_TICK_RATE;
   const frameRate = frameRateAttr
     ? Number.parseFloat(frameRateAttr) || DEFAULT_FRAME_RATE
     : DEFAULT_FRAME_RATE;
 
   const cues: SubtitleCue[] = [];
-  const pRegex = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  const pRegex = /<(?:[a-z0-9_-]+:)?p\b([^>]*)>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?p>/gi;
   let match: RegExpExecArray | null;
 
-  while ((match = pRegex.exec(xml)) !== null) {
+  while ((match = pRegex.exec(cleaned)) !== null) {
     const attrs = match[1];
     const innerHtml = match[2];
 
@@ -151,7 +169,7 @@ export function parseTtml(xml: string): SubtitleCue[] {
 
     const plainText = decodeXmlEntities(
       innerHtml
-        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<(?:[a-z0-9_-]+:)?br\s*\/?>/gi, ' ')
         .replace(/<[^>]+>/g, ''),
     )
       .replace(/\s+/g, ' ')
@@ -166,6 +184,87 @@ export function parseTtml(xml: string): SubtitleCue[] {
       endTime,
       text: plainText,
     });
+  }
+
+  cues.sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime);
+  return cues;
+}
+
+export function extractTtmlDocumentsFromBinary(buffer: ArrayBuffer): string[] {
+  if (!buffer || buffer.byteLength < 40 || buffer.byteLength > MAX_SUBTITLE_BINARY_BYTES) {
+    return [];
+  }
+
+  const decoded = stripBom(new TextDecoder('utf-8', { fatal: false }).decode(buffer));
+  if (!decoded.includes('tt')) {
+    return [];
+  }
+
+  // Matches plain XML TTML, BOM-prefixed XML TTML, and ISOBMFF stpp MP4-packaged TTML
+  const docs: string[] = [];
+  const docRegex = /<(?:([a-z0-9_-]+):)?tt\b[\s\S]*?<\/(?:\1:)?tt>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = docRegex.exec(decoded)) !== null) {
+    docs.push(match[0]);
+  }
+  return docs;
+}
+
+export function parseWebVtt(vtt: string): SubtitleCue[] {
+  if (!vtt || typeof vtt !== 'string') {
+    return [];
+  }
+
+  const cleaned = stripBom(vtt).replace(/\r\n?/g, '\n');
+  if (!/^\s*WEBVTT\b/i.test(cleaned)) {
+    return [];
+  }
+
+  const blocks = cleaned.split(/\n{2,}/);
+  const cues: SubtitleCue[] = [];
+
+  for (const block of blocks) {
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      continue;
+    }
+
+    const timingIndex = lines.findIndex((l) => l.includes('-->'));
+    if (timingIndex === -1 || timingIndex >= lines.length - 1) {
+      continue;
+    }
+
+    const timingLine = lines[timingIndex];
+    const arrowMatch = timingLine.match(
+      /^(\d{2}:\d{2}(?::\d{2})?\.\d+)\s*-->\s*(\d{2}:\d{2}(?::\d{2})?\.\d+)/,
+    );
+    if (!arrowMatch) {
+      continue;
+    }
+
+    const startTime = parseTtmlTimestampMs(arrowMatch[1]);
+    const endTime = parseTtmlTimestampMs(arrowMatch[2]);
+    if (startTime === null || endTime === null || endTime <= startTime) {
+      continue;
+    }
+
+    const text = decodeXmlEntities(
+      lines
+        .slice(timingIndex + 1)
+        .join(' ')
+        .replace(/<[^>]+>/g, ''),
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!text) {
+      continue;
+    }
+
+    cues.push({ startTime, endTime, text });
   }
 
   cues.sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime);
