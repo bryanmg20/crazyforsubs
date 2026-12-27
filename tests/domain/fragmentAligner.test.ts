@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest';
+import {
+  alignFragments,
+  computeSimilarity,
+  nudgeAnchor,
+} from '../../src/domain/fragmentAligner';
+import type { PracticeFragment, TranscriptLine } from '../../src/domain/models';
+
+function makeLines(texts: string[]): TranscriptLine[] {
+  return texts.map((text, index) => ({ index, speaker: 'Speaker', text }));
+}
+
+function makeFragments(texts: string[]): PracticeFragment[] {
+  return texts.map((netflixText, i) => ({
+    id: `frag-${i}`,
+    startTime: i * 2000,
+    endTime: i * 2000 + 1800,
+    netflixText,
+    startLineIndex: null,
+    endLineIndex: null,
+    isFallback: false,
+  }));
+}
+
+describe('fragmentAligner', () => {
+  it('aligns exact and abridged Netflix fragments monotonically', () => {
+    const lines = makeLines([
+      "There's nothing to tell!",
+      "He's just some guy I work with!",
+      'Come on, you are going out with the guy!',
+      "There's gotta be something wrong with him!",
+    ]);
+    const fragments = makeFragments([
+      "There's nothing to tell!",
+      'Just some guy I work with.',
+      "Gotta be something wrong with him!",
+    ]);
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
+    expect(aligned[1]).toMatchObject({ startLineIndex: 1, endLineIndex: 1, isFallback: false });
+    expect(aligned[2]).toMatchObject({ startLineIndex: 3, endLineIndex: 3, isFallback: false });
+  });
+
+  it('marks cut or unmatched lines as Netflix fallback without corrupting pointer', () => {
+    const lines = makeLines([
+      'All right Joey, be nice.',
+      'So does he have a hump?',
+      'Wait, does he eat chalk?',
+    ]);
+    const fragments = makeFragments([
+      'All right Joey, be nice.',
+      'Completely unrelated improvised subtitle line about pineapples.',
+      'So does he have a hump?',
+    ]);
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
+    expect(aligned[1]).toMatchObject({
+      startLineIndex: null,
+      endLineIndex: null,
+      isFallback: true,
+    });
+    expect(aligned[2]).toMatchObject({ startLineIndex: 1, endLineIndex: 1, isFallback: false });
+  });
+
+  it('maps a fragment spanning rapid back-and-forth lines to a contiguous range', () => {
+    const lines = makeLines([
+      'Hey!',
+      'How are you?',
+      'Pretty good, thanks.',
+      'Let us grab coffee.',
+    ]);
+    const fragments = makeFragments([
+      'Hey! How are you?',
+      'Let us grab coffee.',
+    ]);
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 1, isFallback: false });
+    expect(aligned[1]).toMatchObject({ startLineIndex: 3, endLineIndex: 3, isFallback: false });
+  });
+
+  it('starts part: 2 alignment near the midpoint of combined transcripts', () => {
+    const filler = Array.from({ length: 20 }, (_, i) => `Filler line number ${i} from episode.`);
+    const lines = makeLines([
+      'Hello there!',
+      ...filler,
+      'Hello there!',
+      'Welcome to part two of the wedding.',
+    ]);
+    const fragments = makeFragments([
+      'Hello there!',
+      'Welcome to part two of the wedding.',
+    ]);
+
+    const aligned = alignFragments(fragments, lines, { part: 2 });
+    expect(aligned[0]?.startLineIndex).toBe(21);
+    expect(aligned[1]?.startLineIndex).toBe(22);
+  });
+
+  it('supports manual -1 and +1 anchor nudging and re-aligns subsequent fragments', () => {
+    const lines = makeLines([
+      'First line.',
+      'Second line here.',
+      'Third line here.',
+      'Fourth line here.',
+      'Fifth final line.',
+    ]);
+    const fragments = alignFragments(
+      makeFragments(['Second line here.', 'Fourth line here.']),
+      lines,
+    );
+
+    const nudgedDown = nudgeAnchor(fragments, lines, 0, 1);
+    expect(nudgedDown[0]).toMatchObject({ startLineIndex: 2, endLineIndex: 2, isFallback: false });
+    expect(nudgedDown[1]).toMatchObject({ startLineIndex: 3, endLineIndex: 3, isFallback: false });
+
+    const nudgedUp = nudgeAnchor(nudgedDown, lines, 0, -1);
+    expect(nudgedUp[0]).toMatchObject({ startLineIndex: 1, endLineIndex: 1, isFallback: false });
+
+    expect(computeSimilarity("How you doin'?", 'How you doin?')).toBe(1);
+  });
+});
