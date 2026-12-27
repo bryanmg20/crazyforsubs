@@ -61,14 +61,26 @@ const NON_DIALOGUE_SPEAKERS = new Set([
 const NON_DIALOGUE_LINE_RE =
   /^(?:opening credits|closing credits|commercial break|the end|end|time lapse|written by\b|directed by\b|teleplay by\b|story by\b|transcribed by\b|additional transcribing by\b|with help from\b|with minor adjustments by\b|note\s*:|recent updates\s*:|scene\s*:|flashback\b|fade (?:in|out)\b|dissolve to\b|cut to\b|to be continued\b|last episode of friends\b|friends\s*[-–]\s*\d{3,4})/i;
 
+const WIN1252_ENTITIES: Record<number, string> = {
+  133: '...',
+  145: "'",
+  146: "'",
+  147: '"',
+  148: '"',
+  150: '–',
+  151: '—',
+};
+
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
       const code = Number.parseInt(hex, 16);
+      if (code in WIN1252_ENTITIES) return WIN1252_ENTITIES[code];
       return Number.isFinite(code) ? String.fromCodePoint(code) : '';
     })
     .replace(/&#(\d+);/g, (_, dec: string) => {
       const code = Number.parseInt(dec, 10);
+      if (code in WIN1252_ENTITIES) return WIN1252_ENTITIES[code];
       return Number.isFinite(code) ? String.fromCodePoint(code) : '';
     })
     .replace(/&([a-z]+);/gi, (match, name: string) => {

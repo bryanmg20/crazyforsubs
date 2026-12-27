@@ -125,4 +125,30 @@ describe('parseTranscriptHtml', () => {
       { index: 3, speaker: 'Ross', text: 'Are you okay?' },
     ]);
   });
+
+  it('parses S05E22 broken <b> tags and Windows-1252 &#133; ellipses without dropping lines', () => {
+    const html = `
+      <p>[Scene: Monica's eye doctor's office]</p>
+      <p>(Rachel heads for the door but is intercepted by the doctor.)</p>
+      <b>
+      <p>The Doctor:</b> Hi Rachel!</p>
+      <p><b>Rachel:</b> Hey!</p>
+      <b>
+      <p>The Doctor: </b>I'm Dr. Miller. Monica told me you were a little nervous, but don't worry everything's gonna be just fine.</p>
+      <p><b>Dr. Miller:</b> 1&#133;2&#133;3! (Rachel jerks back on 3.)</p>
+    `;
+
+    const lines = parseTranscriptHtml(html);
+    expect(lines).toEqual([
+      { index: 0, speaker: 'The Doctor', text: 'Hi Rachel!' },
+      { index: 1, speaker: 'Rachel', text: 'Hey!' },
+      { index: 2, speaker: 'The Doctor', text: "I'm Dr. Miller." },
+      {
+        index: 3,
+        speaker: 'The Doctor',
+        text: "Monica told me you were a little nervous, but don't worry everything's gonna be just fine.",
+      },
+      { index: 4, speaker: 'Dr. Miller', text: '1...2...3!' },
+    ]);
+  });
 });

@@ -7,11 +7,14 @@ import {
 
 const BRIDGE_SEEK_TIMEOUT_MS = 250;
 const VIDEO_POLL_INTERVAL_MS = 500;
+const RAF_EMIT_MIN_DELTA_MS = 30;
 
 export class NetflixPlayerAdapter implements PlayerPort {
   private video: HTMLVideoElement | null = null;
   private playbackRate = 1;
   private seekCounter = 0;
+  private rafId: number | null = null;
+  private lastEmittedTimeMs = -1;
 
   private readonly timeHandlers = new Set<(timeMs: number) => void>();
   private readonly playStateHandlers = new Set<(isPaused: boolean) => void>();
@@ -20,15 +23,55 @@ export class NetflixPlayerAdapter implements PlayerPort {
   private readonly observer: MutationObserver;
   private readonly pollTimer: number;
 
-  private readonly handleTimeUpdate = (): void => {
+  private readonly emitTime = (force: boolean): void => {
     const ms = this.getCurrentTimeMs();
+    if (!force && Math.abs(ms - this.lastEmittedTimeMs) < RAF_EMIT_MIN_DELTA_MS) {
+      return;
+    }
+    this.lastEmittedTimeMs = ms;
     for (const handler of this.timeHandlers) {
       handler(ms);
     }
   };
 
+  private readonly handleTimeUpdate = (): void => {
+    this.emitTime(true);
+  };
+
+  private readonly handleSeeked = (): void => {
+    this.emitTime(true);
+  };
+
+  private readonly tickRaf = (): void => {
+    this.rafId = null;
+    if (!this.video || this.video.paused) {
+      return;
+    }
+    this.emitTime(false);
+    this.rafId = window.requestAnimationFrame(this.tickRaf);
+  };
+
+  private readonly startRaf = (): void => {
+    if (this.rafId !== null || !this.video || this.video.paused) {
+      return;
+    }
+    this.rafId = window.requestAnimationFrame(this.tickRaf);
+  };
+
+  private readonly stopRaf = (): void => {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  };
+
   private readonly handlePlayState = (): void => {
     const paused = this.isPaused();
+    if (paused) {
+      this.stopRaf();
+    } else {
+      this.startRaf();
+    }
     for (const handler of this.playStateHandlers) {
       handler(paused);
     }
@@ -176,16 +219,19 @@ export class NetflixPlayerAdapter implements PlayerPort {
 
     this.video.playbackRate = this.playbackRate;
     this.video.addEventListener('timeupdate', this.handleTimeUpdate);
+    this.video.addEventListener('seeked', this.handleSeeked);
     this.video.addEventListener('play', this.handlePlayState);
     this.video.addEventListener('pause', this.handlePlayState);
     this.handlePlayState();
   }
 
   private detachVideo(): void {
+    this.stopRaf();
     if (!this.video) {
       return;
     }
     this.video.removeEventListener('timeupdate', this.handleTimeUpdate);
+    this.video.removeEventListener('seeked', this.handleSeeked);
     this.video.removeEventListener('play', this.handlePlayState);
     this.video.removeEventListener('pause', this.handlePlayState);
     this.video = null;

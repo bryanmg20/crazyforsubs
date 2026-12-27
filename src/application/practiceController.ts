@@ -491,7 +491,11 @@ export class PracticeController {
       this.currentFragmentIndex >= 0
     ) {
       const active = this.fragments[this.currentFragmentIndex];
-      const pauseAt = active.endTime + this.settings.endBufferMs;
+      const nextFrag = this.fragments[this.currentFragmentIndex + 1] ?? null;
+      const rawPauseAt = active.endTime + this.settings.endBufferMs;
+      const pauseAt = nextFrag
+        ? Math.min(rawPauseAt, Math.max(active.endTime, nextFrag.startTime - 20))
+        : rawPauseAt;
       if (
         timeMs >= pauseAt &&
         timeMs <= pauseAt + 1500 &&
@@ -507,11 +511,18 @@ export class PracticeController {
 
     const changed = this.syncCurrentFragmentToTime(timeMs);
     const activeFrag = this.fragments[this.currentFragmentIndex] ?? null;
-    const activeWindowTail = Math.max(250, this.settings.endBufferMs);
+    const nextFrag = this.fragments[this.currentFragmentIndex + 1] ?? null;
+    const activeWindowTail =
+      this.settings.mode === 'watch' ? 150 : Math.max(250, this.settings.endBufferMs);
+    const activeEnd = activeFrag
+      ? nextFrag
+        ? Math.min(activeFrag.endTime + activeWindowTail, nextFrag.startTime)
+        : activeFrag.endTime + activeWindowTail
+      : 0;
     const activeNow =
       activeFrag !== null &&
       timeMs >= activeFrag.startTime &&
-      timeMs <= activeFrag.endTime + activeWindowTail;
+      timeMs <= activeEnd;
     const activeChanged = activeNow !== this.isFragmentActiveNow;
     this.isFragmentActiveNow = activeNow;
 
@@ -532,21 +543,15 @@ export class PracticeController {
       return changed;
     }
 
-    let matchedIndex = -1;
+    // Pick the latest fragment whose startTime <= timeMs so a prior fragment's
+    // endBufferMs can never swallow a rapid next line.
+    let matchedIndex = 0;
     for (let i = 0; i < this.fragments.length; i += 1) {
-      const frag = this.fragments[i];
-      if (timeMs >= frag.startTime && timeMs <= frag.endTime + this.settings.endBufferMs) {
+      if (this.fragments[i].startTime <= timeMs) {
         matchedIndex = i;
+      } else {
         break;
       }
-      if (frag.startTime > timeMs) {
-        matchedIndex = i > 0 ? i - 1 : 0;
-        break;
-      }
-    }
-
-    if (matchedIndex === -1) {
-      matchedIndex = this.fragments.length - 1;
     }
 
     // Keep index on the next fragment while crossing the gap after auto-pausing

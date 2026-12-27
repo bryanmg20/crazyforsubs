@@ -328,4 +328,74 @@ describe('PracticeController', () => {
     expect(subs.hidden).toBe(true);
     expect(player.playbackRate).toBe(0.85);
   });
+
+  it('switches immediately across rapid back-to-back cues in Watch mode without buffer swallowing', async () => {
+    const rapidLines: TranscriptLine[] = [
+      { index: 0, speaker: 'The Doctor', text: 'Hi Rachel!' },
+      { index: 1, speaker: 'Rachel', text: 'Hey!' },
+      { index: 2, speaker: 'The Doctor', text: "I'm Dr. Miller." },
+    ];
+    const rapidCues: SubtitleCue[] = [
+      { startTime: 433000, endTime: 433700, text: 'Hi Rachel!' },
+      { startTime: 433720, endTime: 434100, text: 'Hey!' },
+      { startTime: 434120, endTime: 435500, text: "I'm Dr. Miller." },
+    ];
+
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      mode: 'watch',
+      endBufferMs: 400,
+    });
+
+    controller.setEpisodeData(EPISODE, rapidLines);
+    subs.emitFullTrack(rapidCues);
+    await player.play();
+
+    player.emitTime(433050);
+    expect(controller.getSnapshot().displayLines[0]?.text).toBe('Hi Rachel!');
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(true);
+
+    // Even inside previous cue's 400ms buffer, the next rapid cue MUST appear immediately
+    player.emitTime(433750);
+    expect(controller.getSnapshot().displayLines[0]?.text).toBe('Hey!');
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(true);
+
+    player.emitTime(434150);
+    expect(controller.getSnapshot().displayLines[0]?.text).toBe("I'm Dr. Miller.");
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(true);
+  });
+
+  it('clamps Practice auto-pause before the next rapid cue starts', async () => {
+    const rapidLines: TranscriptLine[] = [
+      { index: 0, speaker: 'The Doctor', text: 'Hi Rachel!' },
+      { index: 1, speaker: 'Rachel', text: 'Hey!' },
+    ];
+    const rapidCues: SubtitleCue[] = [
+      { startTime: 1000, endTime: 1600, text: 'Hi Rachel!' },
+      { startTime: 1650, endTime: 2200, text: 'Hey!' },
+    ];
+
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      mode: 'practice',
+      autoPause: true,
+      endBufferMs: 400,
+    });
+
+    controller.setEpisodeData(EPISODE, rapidLines);
+    subs.emitFullTrack(rapidCues);
+    await player.play();
+
+    player.emitTime(1200);
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
+
+    // Clamped pause target is Math.min(1600+400, Math.max(1600, 1650-20)) = 1630
+    player.emitTime(1635);
+    expect(player.pauseCalls).toBe(1);
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(0);
+  });
 });

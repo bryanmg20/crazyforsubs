@@ -170,7 +170,11 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
       return;
     }
 
-    const rawText = (container.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const rawSource =
+      container instanceof HTMLElement && container.innerText
+        ? container.innerText
+        : (container.textContent ?? '');
+    const rawText = rawSource.replace(/\s+/g, ' ').trim();
     if (!rawText) {
       if (this.lastLiveText) {
         this.lastLiveText = '';
