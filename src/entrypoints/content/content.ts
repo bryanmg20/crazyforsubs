@@ -98,6 +98,12 @@ async function startContentScript(): Promise<void> {
   let activeRequestToken = 0;
   let lastLoadedEpisodeId: string | null = null;
   let lastVideoId: string | null = null;
+  let manualSelectionVideoId: string | null = null;
+
+  const getCurrentVideoId = (): string | null => {
+    const match = window.location.pathname.match(/\/watch\/(\d+)/);
+    return match ? match[1] : null;
+  };
 
   const loadEpisode = async (episode: EpisodeRef | null, season: number, epNum: number) => {
     activeRequestToken += 1;
@@ -145,8 +151,13 @@ async function startContentScript(): Promise<void> {
 
   detector.subscribe((result) => {
     if (result.kind === 'not_friends') {
+      const currentVideoId = getCurrentVideoId();
+      if (currentVideoId !== null && currentVideoId === manualSelectionVideoId) {
+        return;
+      }
       lastLoadedEpisodeId = null;
       lastVideoId = null;
+      manualSelectionVideoId = null;
       controller.clearSubtitleTrack();
       controller.setEpisodeNotFriends();
       return;
@@ -156,6 +167,7 @@ async function startContentScript(): Promise<void> {
       const videoChanged = result.videoId !== null && result.videoId !== lastVideoId;
       if (videoChanged) {
         lastVideoId = result.videoId;
+        manualSelectionVideoId = null;
         controller.clearSubtitleTrack();
         subtitles.resetForNewEpisode();
       }
@@ -205,6 +217,7 @@ async function startContentScript(): Promise<void> {
 
       case 'MANUAL_SELECT_EPISODE':
         void (async () => {
+          manualSelectionVideoId = getCurrentVideoId();
           await loadEpisode(null, rawMessage.season, rawMessage.episode);
           sendResponse({ ok: true, snapshot: controller.getSnapshot() });
         })();
@@ -219,8 +232,10 @@ async function startContentScript(): Promise<void> {
     }
   });
 
-  // Trigger an initial metadata check once wired
+  // Trigger early metadata checks while Netflix's player finishes booting
   detector.requestMetadata();
+  window.setTimeout(() => detector.requestMetadata(), 300);
+  window.setTimeout(() => detector.requestMetadata(), 1000);
 }
 
 void startContentScript();

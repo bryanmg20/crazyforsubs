@@ -5,6 +5,10 @@ import {
   type BridgeToContentMessage,
   type NetflixBridgeMetadata,
 } from './bridgeProtocol';
+import {
+  extractEpisodeFromVideoMetadata,
+  indexAllEpisodesFromMetadata,
+} from './netflixMetadataParser';
 import { isEnglishTtml, parseTtml } from './ttmlParser';
 
 interface BridgeWindow extends Window {
@@ -22,6 +26,7 @@ interface BridgeWindow extends Window {
           getState?: () => {
             videoPlayer?: {
               playbackStateBySessionId?: Record<string, { movieId?: string | number }>;
+              videoMetadata?: Record<string, unknown>;
             };
           };
         };
@@ -30,6 +35,13 @@ interface BridgeWindow extends Window {
     falcorCache?: {
       videos?: Record<string, Record<string, unknown>>;
     };
+    reactContext?: {
+      models?: {
+        falcorCache?: {
+          videos?: Record<string, Record<string, unknown>>;
+        };
+      };
+    };
   };
 }
 
@@ -37,7 +49,6 @@ interface NetflixVideoPlayer {
   seek?: (timeMs: number) => void;
   getMovieId?: () => string | number | undefined;
   getTimedTextTrack?: () => { bcp47?: string; isNoneTrack?: boolean; trackType?: string } | undefined;
-  getTimedTextTrackList?: () => Array<{ bcp47?: string; isNoneTrack?: boolean; trackType?: string }> | undefined;
 }
 
 const win = window as BridgeWindow;
@@ -47,6 +58,7 @@ if (!win.__crazyForSubsBridgeInstalled) {
 
   let cachedVideoId: string | null = null;
   let cachedCues: SubtitleCue[] = [];
+  const cachedMetadataByVideoId = new Map<string, Partial<NetflixBridgeMetadata>>();
 
   const postToContent = (message: BridgeToContentMessage): void => {
     try {
@@ -72,7 +84,6 @@ if (!win.__crazyForSubsBridgeInstalled) {
       if (!sessionIds || sessionIds.length === 0) {
         return null;
       }
-      // Prefer a watch session if multiple exist
       const preferred =
         sessionIds.find((id) => id.includes('watch')) ?? sessionIds[sessionIds.length - 1];
       return videoPlayer.getVideoPlayerBySessionId(preferred) ?? null;
@@ -125,6 +136,59 @@ if (!win.__crazyForSubsBridgeInstalled) {
     }
   };
 
+  const readFromFalcor = (
+    videos: Record<string, Record<string, unknown>> | undefined,
+    videoId: string,
+  ): Partial<NetflixBridgeMetadata> | null => {
+    if (!videos) {
+      return null;
+    }
+    const videoNode = videos[videoId];
+    if (!videoNode) {
+      return null;
+    }
+
+    let episodeTitle = extractStringValue(videoNode.title);
+    const summary = videoNode.summary as Record<string, unknown> | undefined;
+    if (!episodeTitle && summary) {
+      episodeTitle = extractStringValue(summary.title);
+    }
+
+    const episode =
+      extractNumberValue(videoNode.episode) ??
+      extractNumberValue(videoNode.episodeNumber ?? null);
+    let season =
+      extractNumberValue(videoNode.season) ??
+      extractNumberValue(videoNode.seasonNumber ?? null);
+
+    let showTitle: string | null = null;
+    const ancestor = videoNode.ancestor ?? videoNode.show;
+    if (ancestor && typeof ancestor === 'object' && 'value' in ancestor) {
+      const refPath = (ancestor as { value?: unknown }).value;
+      if (Array.isArray(refPath) && refPath[0] === 'videos' && refPath[1]) {
+        const showNode = videos[String(refPath[1])];
+        showTitle = extractStringValue(showNode?.title);
+      }
+    }
+
+    const seasonRef = videoNode.season;
+    if (season === null && seasonRef && typeof seasonRef === 'object' && 'value' in seasonRef) {
+      const refPath = (seasonRef as { value?: unknown }).value;
+      if (Array.isArray(refPath) && refPath[0] === 'videos' && refPath[1]) {
+        const seasonNode = videos[String(refPath[1])];
+        season =
+          extractNumberValue(seasonNode?.number) ??
+          extractNumberValue(seasonNode?.seq) ??
+          extractNumberValue(seasonNode?.seasonNumber);
+      }
+    }
+
+    if (showTitle === null && season === null && episode === null && episodeTitle === null) {
+      return null;
+    }
+    return { videoId, showTitle, season, episode, episodeTitle };
+  };
+
   const readMetadata = (): NetflixBridgeMetadata => {
     const player = getActiveVideoPlayer();
     let videoId: string | null = getVideoIdFromUrl();
@@ -139,74 +203,110 @@ if (!win.__crazyForSubsBridgeInstalled) {
       }
     }
 
-    let showTitle: string | null = null;
-    let season: number | null = null;
-    let episode: number | null = null;
-    let episodeTitle: string | null = null;
+    let resolved: Partial<NetflixBridgeMetadata> | null = null;
 
     if (videoId) {
-      try {
-        const videos = win.netflix?.falcorCache?.videos;
-        const videoNode = videos?.[videoId];
-        if (videoNode) {
-          episodeTitle = extractStringValue(videoNode.title);
-          const summary = videoNode.summary as Record<string, unknown> | undefined;
-          if (!episodeTitle && summary) {
-            episodeTitle = extractStringValue(summary.title);
-          }
+      // 1. Intercepted /metadata JSON cache
+      resolved = cachedMetadataByVideoId.get(videoId) ?? null;
 
-          const episodeNum =
-            extractNumberValue(videoNode.episode) ??
-            extractNumberValue((videoNode.episodeNumber as unknown) ?? null);
-          if (episodeNum !== null) {
-            episode = episodeNum;
+      // 2. Cadmium playerApp.getState().videoPlayer.videoMetadata
+      if (!resolved || resolved.season === null || resolved.episode === null) {
+        try {
+          const videoMetadata =
+            win.netflix?.appContext?.state?.playerApp?.getState?.()?.videoPlayer?.videoMetadata;
+          const fromPlayerState = extractEpisodeFromVideoMetadata(videoMetadata, videoId);
+          if (fromPlayerState) {
+            resolved = {
+              videoId,
+              showTitle: resolved?.showTitle ?? fromPlayerState.showTitle ?? null,
+              season: resolved?.season ?? fromPlayerState.season ?? null,
+              episode: resolved?.episode ?? fromPlayerState.episode ?? null,
+              episodeTitle: resolved?.episodeTitle ?? fromPlayerState.episodeTitle ?? null,
+            };
           }
-
-          const seasonNum =
-            extractNumberValue(videoNode.season) ??
-            extractNumberValue((videoNode.seasonNumber as unknown) ?? null);
-          if (seasonNum !== null) {
-            season = seasonNum;
-          }
-
-          // Inspect show reference (Falcor $type: "ref")
-          const ancestor = videoNode.ancestor ?? videoNode.show;
-          if (ancestor && typeof ancestor === 'object' && 'value' in ancestor) {
-            const refPath = (ancestor as { value?: unknown }).value;
-            if (Array.isArray(refPath) && refPath[0] === 'videos' && refPath[1]) {
-              const showNode = videos?.[String(refPath[1])];
-              showTitle = extractStringValue(showNode?.title);
-            }
-          }
-
-          // Season reference fallback for season number
-          const seasonRef = videoNode.season;
-          if (season === null && seasonRef && typeof seasonRef === 'object' && 'value' in seasonRef) {
-            const refPath = (seasonRef as { value?: unknown }).value;
-            if (Array.isArray(refPath) && refPath[0] === 'videos' && refPath[1]) {
-              const seasonNode = videos?.[String(refPath[1])];
-              season =
-                extractNumberValue(seasonNode?.number) ??
-                extractNumberValue(seasonNode?.seq) ??
-                extractNumberValue(seasonNode?.seasonNumber);
-            }
-          }
+        } catch {
+          // Ignore playerApp state errors
         }
-      } catch {
-        // Falcor cache layout can vary across Netflix builds
+      }
+
+      // 3. Falcor cache fallback (app-level and reactContext)
+      if (!resolved || resolved.season === null || resolved.episode === null) {
+        try {
+          const fromFalcor =
+            readFromFalcor(win.netflix?.falcorCache?.videos, videoId) ??
+            readFromFalcor(win.netflix?.reactContext?.models?.falcorCache?.videos, videoId);
+          if (fromFalcor) {
+            resolved = {
+              videoId,
+              showTitle: resolved?.showTitle ?? fromFalcor.showTitle ?? null,
+              season: resolved?.season ?? fromFalcor.season ?? null,
+              episode: resolved?.episode ?? fromFalcor.episode ?? null,
+              episodeTitle: resolved?.episodeTitle ?? fromFalcor.episodeTitle ?? null,
+            };
+          }
+        } catch {
+          // Falcor cache layout can vary across Netflix builds
+        }
       }
     }
 
     const trackStatus = readTrackStatus();
     return {
       videoId,
-      showTitle,
-      season,
-      episode,
-      episodeTitle,
+      showTitle: resolved?.showTitle ?? null,
+      season: resolved?.season ?? null,
+      episode: resolved?.episode ?? null,
+      episodeTitle: resolved?.episodeTitle ?? null,
       subtitlesEnabled: trackStatus.enabled,
       subtitleLanguage: trackStatus.language,
     };
+  };
+
+  const emitMetadataAndStatus = (): void => {
+    const metadata = readMetadata();
+    postToContent({
+      source: BRIDGE_SOURCE,
+      type: 'METADATA_RESPONSE',
+      metadata,
+    });
+    postToContent({
+      source: BRIDGE_SOURCE,
+      type: 'SUBTITLE_TRACK_STATUS',
+      enabled: metadata.subtitlesEnabled,
+      language: metadata.subtitleLanguage,
+    });
+  };
+
+  const inspectPotentialMetadataJson = (text: string, url: string): void => {
+    if (!text || text.length < 40) {
+      return;
+    }
+    const isCandidate =
+      /\/metadata\b/i.test(url) || (text.includes('"seasons"') && text.includes('"episodes"'));
+    if (!isCandidate) {
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+
+    const indexed = indexAllEpisodesFromMetadata(parsed);
+    if (indexed.length === 0) {
+      return;
+    }
+
+    for (const entry of indexed) {
+      cachedMetadataByVideoId.set(entry.videoId, entry);
+    }
+
+    const currentVideoId = getVideoIdFromUrl();
+    if (currentVideoId && cachedMetadataByVideoId.has(currentVideoId)) {
+      emitMetadataAndStatus();
+    }
   };
 
   const inspectPotentialTtml = (text: string, url: string): void => {
@@ -239,6 +339,17 @@ if (!win.__crazyForSubsBridgeInstalled) {
     });
   };
 
+  const firstNonWhitespaceByte = (buffer: ArrayBuffer): number => {
+    const view = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 64));
+    for (let i = 0; i < view.length; i += 1) {
+      const b = view[i];
+      if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+        return b;
+      }
+    }
+    return -1;
+  };
+
   // Intercept window.fetch safely without disrupting Netflix requests
   const originalFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -248,11 +359,17 @@ if (!win.__crazyForSubsBridgeInstalled) {
       const contentType = response.headers.get('content-type') ?? '';
       const maybeSubtitle =
         /xml|ttml|dfxp|text/i.test(contentType) || /timedtext|nflxvideo|\?o=/i.test(url);
+      const maybeMetadata = /\/metadata\b/i.test(url) || /json/i.test(contentType);
 
-      if (maybeSubtitle && response.ok) {
+      if ((maybeSubtitle || maybeMetadata) && response.ok) {
         const cloned = response.clone();
         const text = await cloned.text();
-        inspectPotentialTtml(text, url);
+        if (maybeSubtitle) {
+          inspectPotentialTtml(text, url);
+        }
+        if (maybeMetadata) {
+          inspectPotentialMetadataJson(text, url);
+        }
       }
     } catch {
       // Never interfere with Netflix's own fetch lifecycle
@@ -260,7 +377,7 @@ if (!win.__crazyForSubsBridgeInstalled) {
     return response;
   };
 
-  // Intercept XMLHttpRequest safely
+  // Intercept XMLHttpRequest safely (including arraybuffer timedtext / metadata responses)
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
 
@@ -282,8 +399,26 @@ if (!win.__crazyForSubsBridgeInstalled) {
   ): void {
     this.addEventListener('load', () => {
       try {
+        const url = this.__cfsUrl ?? '';
         if (this.responseType === '' || this.responseType === 'text') {
-          inspectPotentialTtml(this.responseText, this.__cfsUrl ?? '');
+          inspectPotentialTtml(this.responseText, url);
+          inspectPotentialMetadataJson(this.responseText, url);
+          return;
+        }
+        if (
+          this.responseType === 'arraybuffer' &&
+          this.response instanceof ArrayBuffer &&
+          this.response.byteLength >= 40 &&
+          this.response.byteLength <= 4_000_000
+        ) {
+          const firstByte = firstNonWhitespaceByte(this.response);
+          if (firstByte === 0x3c) {
+            const decoded = new TextDecoder('utf-8').decode(this.response);
+            inspectPotentialTtml(decoded, url);
+          } else if (firstByte === 0x7b && /\/metadata\b/i.test(url)) {
+            const decoded = new TextDecoder('utf-8').decode(this.response);
+            inspectPotentialMetadataJson(decoded, url);
+          }
         }
       } catch {
         // Ignore XHR inspection errors
@@ -333,7 +468,6 @@ if (!win.__crazyForSubsBridgeInstalled) {
         language: metadata.subtitleLanguage,
       });
 
-      // Replay cached TTML cues if content script initialized after interception
       if (
         cachedCues.length > 0 &&
         (!metadata.videoId || !cachedVideoId || metadata.videoId === cachedVideoId)

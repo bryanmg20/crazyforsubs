@@ -22,12 +22,17 @@ export type EpisodeDetectionResult =
 const FRIENDS_SHOW_RE = /\bfriends\b/i;
 
 const SEASON_EPISODE_PATTERNS: RegExp[] = [
-  /\b[ST](\d{1,2})\s*[:.\-\s]?\s*E(\d{1,2})\b/i,
-  /\b(?:season|temporada)\s*(\d{1,2})\s*[,:\-–]?\s*(?:episode|episodio|ep\.?)\s*(\d{1,2})\b/i,
+  /\b[ST](\d{1,2})\s*[:.\-\s|]?\s*E(\d{1,2})\b/i,
+  /\b(?:season|temporada)\s*(\d{1,2})\s*[,:\-–|/\s]+\s*(?:episode|episodio|ep\.?)\s*(\d{1,2})\b/i,
   /\b(\d{1,2})\s*x\s*(\d{1,2})\b/i,
 ];
 
-function extractSeasonEpisode(text: string): { season: number; episode: number } | null {
+const BARE_EPISODE_PATTERN = /\b(?:episode|episodio|ep\.?)\s*(\d{1,2})\b/i;
+
+function extractSeasonEpisode(
+  text: string,
+  fallbackSeason?: number | null,
+): { season: number; episode: number } | null {
   for (const pattern of SEASON_EPISODE_PATTERNS) {
     const match = text.match(pattern);
     if (match) {
@@ -38,6 +43,17 @@ function extractSeasonEpisode(text: string): { season: number; episode: number }
       }
     }
   }
+
+  if (typeof fallbackSeason === 'number' && Number.isFinite(fallbackSeason)) {
+    const bareMatch = text.match(BARE_EPISODE_PATTERN);
+    if (bareMatch) {
+      const episode = Number.parseInt(bareMatch[1], 10);
+      if (Number.isFinite(episode)) {
+        return { season: fallbackSeason, episode };
+      }
+    }
+  }
+
   return null;
 }
 
@@ -86,10 +102,10 @@ export function detectEpisodeFromSignals(
     }
   }
 
-  // 2. Try DOM season/episode patterns (S1:E1, T1:E1, Temporada 1: Ep. 1, etc.)
+  // 2. Try DOM season/episode patterns (S1:E1, T1:E1, Season 1 | Episode 3, Temporada 1 | Ep. 1, etc.)
   if (mentionsFriends) {
     for (const candidate of [combinedText, ...domTexts]) {
-      const se = extractSeasonEpisode(candidate);
+      const se = extractSeasonEpisode(candidate, meta?.season);
       if (se) {
         const found = findBySeasonEpisode(se.season, se.episode);
         if (found) {
@@ -111,7 +127,8 @@ export function detectEpisodeFromSignals(
     }
   }
 
-  // If DOM clearly shows a different non-Friends title text (and not generic "Netflix")
+  // Be conservative when on /watch/*: only return not_friends if explicit title DOM nodes
+  // exist, don't mention Friends, and didn't match any Friends episode title.
   if (
     !mentionsFriends &&
     domTexts.length > 0 &&
@@ -128,6 +145,7 @@ export type EpisodeDetectionListener = (result: EpisodeDetectionResult) => void;
 export class NetflixEpisodeDetector {
   private lastUrl = '';
   private lastEmittedKey = '';
+  private lastResult: EpisodeDetectionResult | null = null;
   private latestMetadata: NetflixBridgeMetadata | null = null;
   private readonly listeners = new Set<EpisodeDetectionListener>();
 
@@ -185,6 +203,9 @@ export class NetflixEpisodeDetector {
 
   subscribe(listener: EpisodeDetectionListener): () => void {
     this.listeners.add(listener);
+    if (this.lastResult !== null) {
+      listener(this.lastResult);
+    }
     return () => {
       this.listeners.delete(listener);
     };
@@ -213,6 +234,8 @@ export class NetflixEpisodeDetector {
     if (currentUrl !== this.lastUrl) {
       this.lastUrl = currentUrl;
       this.latestMetadata = null;
+      this.lastEmittedKey = '';
+      this.lastResult = null;
       this.requestMetadata();
     }
     this.evaluate();
@@ -223,8 +246,9 @@ export class NetflixEpisodeDetector {
       '[data-uia="video-title"]',
       '[data-uia="video-title"] h4',
       '[data-uia="video-title"] span',
+      '[data-uia="video-title"] p',
+      '.watch-video--title',
       '.video-title',
-      '.ellipsize-text',
     ];
     const results: string[] = [];
     for (const selector of selectors) {
@@ -261,6 +285,7 @@ export class NetflixEpisodeDetector {
     }
 
     this.lastEmittedKey = key;
+    this.lastResult = result;
     for (const listener of this.listeners) {
       listener(result);
     }

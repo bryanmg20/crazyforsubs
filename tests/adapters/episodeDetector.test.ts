@@ -87,4 +87,57 @@ describe('detectEpisodeFromSignals', () => {
       }),
     ).toEqual({ kind: 'not_friends' });
   });
+
+  it('detects split DOM title nodes and localized Spanish episode titles', () => {
+    const splitEn = detectEpisodeFromSignals({
+      url: WATCH_URL,
+      domTitleTexts: ['Friends', 'Season 1', 'Episode 3'],
+    });
+    expect(splitEn.kind).toBe('friends');
+    if (splitEn.kind === 'friends') {
+      expect(splitEn.episode.episodeId).toBe('S01E03');
+    }
+
+    const splitEs = detectEpisodeFromSignals({
+      url: WATCH_URL,
+      domTitleTexts: ['Friends', 'T2:E14', 'El del video de graduación'],
+    });
+    expect(splitEs.kind).toBe('friends');
+    if (splitEs.kind === 'friends') {
+      expect(splitEs.episode.episodeId).toBe('S02E14');
+    }
+  });
+
+  it('detects Friends from bridge metadata even with Spanish title or hidden DOM controls', () => {
+    const spanishMeta = detectEpisodeFromSignals({
+      url: WATCH_URL,
+      metadata: {
+        videoId: '70273997',
+        showTitle: 'Friends',
+        season: 1,
+        episode: 1,
+        episodeTitle: 'El piloto',
+      },
+      domTitleTexts: [],
+    });
+    expect(spanishMeta.kind).toBe('friends');
+    if (spanishMeta.kind === 'friends') {
+      expect(spanishMeta.episode.episodeId).toBe('S01E01');
+    }
+
+    const bareEpWithSeasonMeta = detectEpisodeFromSignals({
+      url: WATCH_URL,
+      metadata: {
+        videoId: '70273997',
+        showTitle: 'Friends',
+        season: 3,
+        episode: null,
+      },
+      domTitleTexts: ['Friends', 'Ep. 4'],
+    });
+    expect(bareEpWithSeasonMeta.kind).toBe('friends');
+    if (bareEpWithSeasonMeta.kind === 'friends') {
+      expect(bareEpWithSeasonMeta.episode.episodeId).toBe('S03E04');
+    }
+  });
 });

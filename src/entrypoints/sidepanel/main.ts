@@ -61,6 +61,7 @@ const elBufferValue = requireElement<HTMLOutputElement>('buffer-value');
 let currentSettings: Settings = { ...DEFAULT_SETTINGS };
 let currentSnapshot: PracticeSnapshot | null = null;
 let activeNetflixTabId: number | null = null;
+let lastSyncedEpisodeId: string | null = null;
 
 function isNetflixWatchUrl(url: string | undefined): boolean {
   return typeof url === 'string' && /^https:\/\/www\.netflix\.com\/watch\//.test(url);
@@ -154,6 +155,7 @@ function renderSettings(settings: Settings): void {
 
 function renderDisconnectedState(): void {
   currentSnapshot = null;
+  lastSyncedEpisodeId = null;
   elEpisodeBadge.textContent = 'No episode detected';
   elSyncStatus.dataset.status = 'idle';
   elSyncStatus.textContent = 'Open Friends on Netflix';
@@ -169,10 +171,14 @@ function renderSnapshot(snapshot: PracticeSnapshot): void {
 
   if (snapshot.episode) {
     elEpisodeBadge.textContent = `${snapshot.episode.episodeId} · ${snapshot.episode.title}`;
-    elSeasonSelect.value = String(snapshot.episode.season);
-    populateEpisodes(snapshot.episode.season);
-    elEpisodeSelect.value = String(snapshot.episode.episode);
+    if (snapshot.episode.episodeId !== lastSyncedEpisodeId) {
+      lastSyncedEpisodeId = snapshot.episode.episodeId;
+      elSeasonSelect.value = String(snapshot.episode.season);
+      populateEpisodes(snapshot.episode.season);
+      elEpisodeSelect.value = String(snapshot.episode.episode);
+    }
   } else {
+    lastSyncedEpisodeId = null;
     elEpisodeBadge.textContent = 'No episode detected';
   }
 
