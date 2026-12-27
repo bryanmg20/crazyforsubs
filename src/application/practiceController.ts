@@ -1,4 +1,9 @@
-import { alignFragments, alignSingleFragment, nudgeAnchor } from '../domain/fragmentAligner';
+import {
+  alignFragments,
+  alignSingleFragment,
+  isStrongGlobalAnchor,
+  nudgeAnchor,
+} from '../domain/fragmentAligner';
 import {
   DEFAULT_SETTINGS,
   isExtensionMode,
@@ -475,10 +480,11 @@ export class PracticeController {
         : { fragment: { ...draft, isFallback: true }, nextPointer: this.livePointer, score: 0 };
 
     // In DOM-fallback mode, if user scrubbed into mid-episode (or drifted), run a
-    // full-transcript high-confidence search to lock onto the exact spoken line.
+    // full-transcript high-confidence search only for strong distinctive anchors.
     const shouldFullRecover =
       this.transcriptLines.length > 0 &&
       aligned.fragment.isFallback &&
+      isStrongGlobalAnchor(cleaned) &&
       (this.liveConsecutiveFallbacks >= 1 ||
         (this.liveHistory.length === 0 && cue.startTime >= 30_000));
 
@@ -489,7 +495,7 @@ export class PracticeController {
         0,
         {
           part: this.episode?.part,
-          similarityThreshold: 0.58,
+          similarityThreshold: 0.65,
           ignoreDistancePenalty: true,
         },
         {

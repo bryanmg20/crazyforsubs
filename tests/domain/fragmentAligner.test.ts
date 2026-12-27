@@ -267,4 +267,42 @@ describe('fragmentAligner', () => {
     expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
     expect(aligned[1]).toMatchObject({ startLineIndex: 241, endLineIndex: 241, isFallback: false });
   });
+
+  it('prevents ad-libbed short lines from leaping forward and prevents stop-word false matches (pb2.webm regression)', () => {
+    const filler1 = Array.from({ length: 14 }, (_, i) => `Hallway filler line ${i}.`);
+    const filler2 = Array.from({ length: 118 }, (_, i) => `Vegas filler line ${i}.`);
+    const lines = makeLines([
+      "You're young; you probably don't have glaucoma.", // 0 (216)
+      'Great!!', // 1 (217)
+      'It was very, very nice to meet you sir--Ow!', // 2 (218)
+      'Hey!', // 3 (219)
+      'What are you doing?!', // 4 (220)
+      'Are you crazy!', // 5 (221)
+      'Okay.', // 6 (222)
+      "You've got a small, minor infection in that left eye.", // 7 (223)
+      ...filler1,
+      'Oh yeah!', // 22 (238 - different scene)
+      ...filler2,
+      'What are you talking about?!', // 141 (362 - different scene)
+    ]);
+
+    expect(computeSimilarity('What are you doing?!', 'What are you talking about?!')).toBeLessThan(0.5);
+
+    const fragments = makeFragments([
+      "You're young; you probably don't have glaucoma.",
+      'Oh yeah!',
+      'Okay. So it was very, nice to meet you, sir.',
+      'What are you doing?! Are you crazy?!',
+      "Okay. You've got a small, minor infection in that left eye.",
+    ]);
+
+    const aligned = alignFragments(fragments, lines);
+    expect(aligned[0]).toMatchObject({ startLineIndex: 0, endLineIndex: 0, isFallback: false });
+    // Ad-libbed "Oh yeah!" must NOT leap to line 22 in another scene
+    expect(aligned[1]).toMatchObject({ isFallback: true });
+    // Scene continues smoothly right where it should
+    expect(aligned[2]).toMatchObject({ startLineIndex: 2, endLineIndex: 2, isFallback: false });
+    expect(aligned[3]).toMatchObject({ startLineIndex: 4, endLineIndex: 5, isFallback: false });
+    expect(aligned[4]).toMatchObject({ startLineIndex: 6, endLineIndex: 7, isFallback: false });
+  });
 });

@@ -17,25 +17,72 @@ export interface AlignResult {
 }
 
 const DEFAULT_THRESHOLD = 0.48;
-const DEFAULT_BACKWARD_WINDOW = 2;
+const DEFAULT_BACKWARD_WINDOW = 3;
 const DEFAULT_FORWARD_WINDOW = 25;
+const SHORT_FORWARD_WINDOW = 4;
+const MEDIUM_FORWARD_WINDOW = 10;
 const DEFAULT_MAX_SPAN = 3;
-const RECOVERY_FALLBACK_COUNT = 3;
-const RECOVERY_FORWARD_WINDOW = 120;
-const RECOVERY_BACKWARD_WINDOW = 10;
-const RECOVERY_THRESHOLD_MIN = 0.56;
-const GLOBAL_LOCK_THRESHOLD_MIN = 0.6;
-const GLOBAL_RELOCK_THRESHOLD_MIN = 0.62;
+const RECOVERY_FALLBACK_COUNT = 2;
+const RECOVERY_BACKWARD_WINDOW = 40;
+const RECOVERY_FORWARD_WINDOW = 60;
+const RECOVERY_THRESHOLD_MIN = 0.58;
+const GLOBAL_LOCK_THRESHOLD_MIN = 0.65;
+const GLOBAL_CONFIRM_SCORE_THRESHOLD = 0.78;
 const MID_EPISODE_START_MS = 45_000;
 const SEGMENT_JUMP_GAP_MS = 30_000;
 const MAX_DISTANCE_PENALTY = 0.05;
-const BACKFILL_LOOKBACK_FRAGMENTS = 5;
-const BACKFILL_LOOKBACK_LINES = 12;
+const BACKFILL_LOOKBACK_FRAGMENTS = 4;
+const BACKFILL_LOOKBACK_LINES = 10;
 
-function isDistinctiveForGlobalLock(text: string): boolean {
-  const norm = normalizeForAlignment(text);
-  return tokenize(norm).length >= 3;
-}
+const STOP_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'is',
+  'am',
+  'are',
+  'was',
+  'were',
+  'be',
+  'to',
+  'of',
+  'in',
+  'on',
+  'at',
+  'for',
+  'with',
+  'and',
+  'or',
+  'but',
+  'so',
+  'it',
+  'i',
+  'you',
+  'he',
+  'she',
+  'we',
+  'they',
+  'me',
+  'my',
+  'your',
+  'this',
+  'that',
+  'what',
+  'who',
+  'do',
+  'did',
+  'just',
+  'oh',
+  'uh',
+  'um',
+  'well',
+  'like',
+  'yeah',
+  'ok',
+  'okay',
+  'hey',
+  'hi',
+]);
 
 export function normalizeForAlignment(text: string): string {
   return text
@@ -59,6 +106,19 @@ export function normalizeForAlignment(text: string): string {
 
 function tokenize(normalized: string): string[] {
   return normalized ? normalized.split(' ') : [];
+}
+
+function tokenWeight(token: string): number {
+  return STOP_WORDS.has(token) ? 1 : 2;
+}
+
+export function isStrongGlobalAnchor(text: string): boolean {
+  const tokens = tokenize(normalizeForAlignment(text));
+  if (tokens.length < 4) {
+    return false;
+  }
+  const contentCount = tokens.filter((t) => !STOP_WORDS.has(t)).length;
+  return contentCount >= 2;
 }
 
 function levenshteinDistance(a: string, b: string): number {
@@ -85,7 +145,7 @@ function levenshteinDistance(a: string, b: string): number {
   return prev[b.length];
 }
 
-function tokenJaccard(tokensA: string[], tokensB: string[]): number {
+function weightedTokenJaccard(tokensA: string[], tokensB: string[]): number {
   if (tokensA.length === 0 && tokensB.length === 0) return 1;
   if (tokensA.length === 0 || tokensB.length === 0) return 0;
 
@@ -94,27 +154,40 @@ function tokenJaccard(tokensA: string[], tokensB: string[]): number {
     countsB.set(t, (countsB.get(t) ?? 0) + 1);
   }
 
-  let intersection = 0;
+  let intersectionWeight = 0;
+  let totalAWeight = 0;
   for (const t of tokensA) {
+    const w = tokenWeight(t);
+    totalAWeight += w;
     const remaining = countsB.get(t) ?? 0;
     if (remaining > 0) {
-      intersection += 1;
+      intersectionWeight += w;
       countsB.set(t, remaining - 1);
     }
   }
 
-  const union = tokensA.length + tokensB.length - intersection;
-  return union === 0 ? 0 : intersection / union;
+  let totalBWeight = 0;
+  for (const t of tokensB) {
+    totalBWeight += tokenWeight(t);
+  }
+
+  const unionWeight = totalAWeight + totalBWeight - intersectionWeight;
+  return unionWeight === 0 ? 0 : intersectionWeight / unionWeight;
 }
 
-function tokenRecall(queryTokens: string[], candidateTokens: string[]): number {
+function weightedTokenRecall(queryTokens: string[], candidateTokens: string[]): number {
   if (queryTokens.length === 0) return 0;
   const candidateSet = new Set(candidateTokens);
-  let hits = 0;
+  let hitsWeight = 0;
+  let totalWeight = 0;
   for (const t of queryTokens) {
-    if (candidateSet.has(t)) hits += 1;
+    const w = tokenWeight(t);
+    totalWeight += w;
+    if (candidateSet.has(t)) {
+      hitsWeight += w;
+    }
   }
-  return hits / queryTokens.length;
+  return totalWeight === 0 ? 0 : hitsWeight / totalWeight;
 }
 
 export function computeSimilarity(a: string, b: string): number {
@@ -126,14 +199,17 @@ export function computeSimilarity(a: string, b: string): number {
   const tokensA = tokenize(normA);
   const tokensB = tokenize(normB);
 
-  const jaccard = tokenJaccard(tokensA, tokensB);
-  const recall = tokenRecall(tokensA, tokensB);
+  const jaccard = weightedTokenJaccard(tokensA, tokensB);
+  const recall = weightedTokenRecall(tokensA, tokensB);
 
   const maxLen = Math.max(normA.length, normB.length);
   const levSim = maxLen === 0 ? 0 : 1 - levenshteinDistance(normA, normB) / maxLen;
 
-  // Combine Jaccard + Levenshtein, giving abridged Netflix queries a gentle recall boost
-  const blended = Math.max(0.65 * jaccard + 0.35 * levSim, 0.45 * jaccard + 0.3 * recall + 0.25 * levSim);
+  // Content-weighted Jaccard + Levenshtein, with a gentle recall boost for abridged cues
+  const blended = Math.max(
+    0.65 * jaccard + 0.35 * levSim,
+    0.45 * jaccard + 0.3 * recall + 0.25 * levSim,
+  );
   return Math.min(1, Math.max(0, blended));
 }
 
@@ -160,6 +236,17 @@ function getInitialWindow(
   };
 }
 
+function getAdaptiveForwardWindow(text: string, defaultForward: number): number {
+  const tokenCount = tokenize(normalizeForAlignment(text)).length;
+  if (tokenCount <= 2) {
+    return Math.min(defaultForward, SHORT_FORWARD_WINDOW);
+  }
+  if (tokenCount <= 4) {
+    return Math.min(defaultForward, MEDIUM_FORWARD_WINDOW);
+  }
+  return defaultForward;
+}
+
 export function alignSingleFragment(
   fragment: PracticeFragment,
   lines: readonly TranscriptLine[],
@@ -182,7 +269,10 @@ export function alignSingleFragment(
 
   const threshold = options?.similarityThreshold ?? DEFAULT_THRESHOLD;
   const backward = options?.backwardWindow ?? DEFAULT_BACKWARD_WINDOW;
-  const forward = options?.forwardWindow ?? DEFAULT_FORWARD_WINDOW;
+  const baseForward = options?.forwardWindow ?? DEFAULT_FORWARD_WINDOW;
+  const forward = windowOverride
+    ? baseForward
+    : getAdaptiveForwardWindow(fragment.netflixText, baseForward);
   const maxSpan = options?.maxSpan ?? DEFAULT_MAX_SPAN;
 
   const winStart =
@@ -200,11 +290,8 @@ export function alignSingleFragment(
     for (let span = 0; span < maxSpan && start + span < lines.length; span += 1) {
       combinedText = span === 0 ? lines[start].text : `${combinedText} ${lines[start + span].text}`;
       const rawScore = computeSimilarity(fragment.netflixText, combinedText);
-      // Lightly prefer single-line matches unless a multi-line span improves score meaningfully
       const spanPenalty = span * 0.03;
       const matchScore = rawScore - spanPenalty;
-      // Use a small, capped distance penalty only as a tie-breaker so wide/full searches
-      // never reject a real match far from the pointer.
       const distancePenalty = options?.ignoreDistancePenalty
         ? 0
         : Math.min(MAX_DISTANCE_PENALTY, Math.max(0, start - pointer) * 0.0015);
@@ -248,6 +335,38 @@ export function alignSingleFragment(
   };
 }
 
+function backfillPriorFallbacks(
+  fragments: readonly PracticeFragment[],
+  aligned: PracticeFragment[],
+  lines: readonly TranscriptLine[],
+  anchorFragmentIndex: number,
+  anchorStartLine: number,
+  options?: AlignOptions,
+): void {
+  let backfillLimit = anchorStartLine - 1;
+  for (
+    let j = anchorFragmentIndex - 1;
+    j >= Math.max(0, anchorFragmentIndex - BACKFILL_LOOKBACK_FRAGMENTS);
+    j -= 1
+  ) {
+    if (!aligned[j].isFallback || backfillLimit < 0) {
+      break;
+    }
+    const backfillStart = Math.max(0, backfillLimit - BACKFILL_LOOKBACK_LINES);
+    const backfill = alignSingleFragment(
+      fragments[j],
+      lines,
+      backfillLimit,
+      { ...options, ignoreDistancePenalty: true },
+      { start: backfillStart, end: backfillLimit },
+    );
+    if (!backfill.fragment.isFallback && backfill.fragment.startLineIndex !== null) {
+      aligned[j] = backfill.fragment;
+      backfillLimit = backfill.fragment.startLineIndex - 1;
+    }
+  }
+}
+
 export function alignFragments(
   fragments: readonly PracticeFragment[],
   lines: readonly TranscriptLine[],
@@ -280,7 +399,6 @@ export function alignFragments(
     let result: AlignResult;
 
     if (!hasMatchedAny) {
-      // Try normal opening window first unless subtitles clearly begin mid-episode
       result = !isMidEpisodeStart
         ? alignSingleFragment(fragment, lines, pointer, options, getInitialWindow(lines.length, options))
         : {
@@ -289,7 +407,7 @@ export function alignFragments(
             score: 0,
           };
 
-      if (result.fragment.isFallback && lines.length > 0 && isDistinctiveForGlobalLock(fragment.netflixText)) {
+      if (result.fragment.isFallback && lines.length > 0 && isStrongGlobalAnchor(fragment.netflixText)) {
         const globalAttempt = alignSingleFragment(
           fragment,
           lines,
@@ -299,40 +417,38 @@ export function alignFragments(
             similarityThreshold: Math.max(baseThreshold, GLOBAL_LOCK_THRESHOLD_MIN),
             ignoreDistancePenalty: true,
           },
-          {
-            start: globalFloor,
-            end: lines.length - 1,
-          },
+          { start: globalFloor, end: lines.length - 1 },
         );
-        if (!globalAttempt.fragment.isFallback) {
-          result = globalAttempt;
 
-          // Back-fill short fallback fragments immediately preceding the global anchor
-          const anchorStart = result.fragment.startLineIndex;
-          if (anchorStart !== null) {
-            let backfillLimit = anchorStart - 1;
-            for (let j = i - 1; j >= Math.max(0, i - BACKFILL_LOOKBACK_FRAGMENTS); j -= 1) {
-              if (!aligned[j].isFallback || backfillLimit < 0) {
-                break;
-              }
-              const backfillStart = Math.max(0, backfillLimit - BACKFILL_LOOKBACK_LINES);
-              const backfill = alignSingleFragment(
-                fragments[j],
-                lines,
-                backfillLimit,
-                { ...options, ignoreDistancePenalty: true },
-                { start: backfillStart, end: backfillLimit },
-              );
-              if (!backfill.fragment.isFallback && backfill.fragment.startLineIndex !== null) {
-                aligned[j] = backfill.fragment;
-                backfillLimit = backfill.fragment.startLineIndex - 1;
-              }
+        if (!globalAttempt.fragment.isFallback) {
+          let confirmed = true;
+          if (
+            globalAttempt.score < GLOBAL_CONFIRM_SCORE_THRESHOLD &&
+            i + 1 < fragments.length &&
+            globalAttempt.fragment.endLineIndex !== null
+          ) {
+            const confirmStart = Math.min(lines.length - 1, globalAttempt.fragment.endLineIndex + 1);
+            const confirmEnd = Math.min(lines.length - 1, confirmStart + 8);
+            const nextCheck = alignSingleFragment(
+              fragments[i + 1],
+              lines,
+              confirmStart,
+              { ...options, ignoreDistancePenalty: true },
+              { start: confirmStart, end: confirmEnd },
+            );
+            confirmed = !nextCheck.fragment.isFallback;
+          }
+
+          if (confirmed) {
+            result = globalAttempt;
+            if (result.fragment.startLineIndex !== null) {
+              backfillPriorFallbacks(fragments, aligned, lines, i, result.fragment.startLineIndex, options);
             }
           }
         }
       }
     } else if (hasSegmentJump || consecutiveFallbacks >= RECOVERY_FALLBACK_COUNT) {
-      // Wide forward recovery first (handles cut scenes >25 lines and moderate skips)
+      // Symmetric medium window first so if pointer overshot ahead it snaps back cleanly
       result = alignSingleFragment(
         fragment,
         lines,
@@ -348,29 +464,54 @@ export function alignFragments(
         },
       );
 
-      // If still unmatched on a segment jump or sustained drift, do a full-transcript re-lock
+      if (!result.fragment.isFallback && result.fragment.startLineIndex !== null) {
+        backfillPriorFallbacks(fragments, aligned, lines, i, result.fragment.startLineIndex, options);
+      }
+
+      // Full-transcript re-lock only for strong distinctive anchors
       if (
         result.fragment.isFallback &&
         (hasSegmentJump || consecutiveFallbacks >= RECOVERY_FALLBACK_COUNT + 1) &&
         lines.length > 0 &&
-        isDistinctiveForGlobalLock(fragment.netflixText)
+        isStrongGlobalAnchor(fragment.netflixText)
       ) {
         const relock = alignSingleFragment(
           fragment,
           lines,
-          0,
+          globalFloor,
           {
             ...options,
-            similarityThreshold: Math.max(baseThreshold, GLOBAL_RELOCK_THRESHOLD_MIN),
+            similarityThreshold: Math.max(baseThreshold, GLOBAL_LOCK_THRESHOLD_MIN),
             ignoreDistancePenalty: true,
           },
-          {
-            start: 0,
-            end: lines.length - 1,
-          },
+          { start: globalFloor, end: lines.length - 1 },
         );
+
         if (!relock.fragment.isFallback) {
-          result = relock;
+          let confirmed = true;
+          if (
+            relock.score < GLOBAL_CONFIRM_SCORE_THRESHOLD &&
+            i + 1 < fragments.length &&
+            relock.fragment.endLineIndex !== null
+          ) {
+            const confirmStart = Math.min(lines.length - 1, relock.fragment.endLineIndex + 1);
+            const confirmEnd = Math.min(lines.length - 1, confirmStart + 8);
+            const nextCheck = alignSingleFragment(
+              fragments[i + 1],
+              lines,
+              confirmStart,
+              { ...options, ignoreDistancePenalty: true },
+              { start: confirmStart, end: confirmEnd },
+            );
+            confirmed = !nextCheck.fragment.isFallback;
+          }
+
+          if (confirmed) {
+            result = relock;
+            if (result.fragment.startLineIndex !== null) {
+              backfillPriorFallbacks(fragments, aligned, lines, i, result.fragment.startLineIndex, options);
+            }
+          }
         }
       }
     } else {
@@ -410,7 +551,6 @@ export function nudgeAnchor(
   let baseLineIndex = target.startLineIndex;
 
   if (baseLineIndex === null) {
-    // Derive anchor from nearest preceding aligned fragment, else 0
     baseLineIndex = 0;
     for (let i = fragmentIndex - 1; i >= 0; i -= 1) {
       const prior = fragments[i];
