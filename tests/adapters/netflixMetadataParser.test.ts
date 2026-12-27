@@ -129,4 +129,71 @@ describe('netflixMetadataParser', () => {
       episodeTitle: 'The One Where Ross Finds Out',
     });
   });
+
+  it('prefers _metadataObject over Cadmium wrapper _video: {_metadata, _season, _video, _nextEpisode}', () => {
+    const realCadmiumVideoMetadata = {
+      '70274115': {
+        _metadataObject: {
+          video: {
+            id: 70153404,
+            title: 'Friends',
+            seasons: [
+              {
+                seq: 5,
+                episodes: [
+                  { id: 70274115, seq: 14, title: 'The One Where Everybody Finds Out' },
+                ],
+              },
+            ],
+          },
+        },
+        _video: {
+          _metadata: {},
+          _season: {},
+          _video: { id: 70274115, seq: 14, title: 'The One Where Everybody Finds Out' },
+          _nextEpisode: {},
+        },
+        _seasons: [],
+      },
+    };
+
+    expect(extractEpisodeFromVideoMetadata(realCadmiumVideoMetadata, '70274115')).toEqual({
+      videoId: '70274115',
+      showTitle: 'Friends',
+      season: 5,
+      episode: 14,
+      episodeTitle: 'The One Where Everybody Finds Out',
+    });
+  });
+
+  it('extracts episode from nested Cadmium _video wrapper when _metadataObject is absent', () => {
+    const nestedOnly = {
+      '70274115': {
+        _video: {
+          _metadata: {
+            _metadataObject: {
+              video: { id: 70153404, title: 'Friends' },
+            },
+          },
+          _season: {
+            _season: { seq: 5 },
+          },
+          _video: {
+            id: 70274115,
+            seq: 14,
+            title: 'The One Where Everybody Finds Out',
+          },
+          _nextEpisode: {},
+        },
+      },
+    };
+
+    expect(extractEpisodeFromVideoMetadata(nestedOnly, '70274115')).toEqual({
+      videoId: '70274115',
+      showTitle: 'Friends',
+      season: 5,
+      episode: 14,
+      episodeTitle: 'The One Where Everybody Finds Out',
+    });
+  });
 });
