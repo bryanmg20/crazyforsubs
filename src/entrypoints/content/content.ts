@@ -8,6 +8,7 @@ import {
 import { NetflixEpisodeDetector } from '../../adapters/netflix/episodeDetector';
 import { NetflixPlayerAdapter } from '../../adapters/netflix/playerAdapter';
 import { NetflixSubtitleAdapter } from '../../adapters/netflix/subtitleAdapter';
+import { NetflixSubtitleOverlay } from '../../adapters/netflix/subtitleOverlay';
 import { PracticeController } from '../../application/practiceController';
 import { DEFAULT_SETTINGS, type EpisodeRef, type Settings } from '../../domain/models';
 
@@ -115,6 +116,7 @@ async function startContentScript(): Promise<void> {
 
   const player = new NetflixPlayerAdapter();
   const subtitles = new NetflixSubtitleAdapter();
+  const overlay = new NetflixSubtitleOverlay();
   const detector = new NetflixEpisodeDetector();
   const controller = new PracticeController(player, subtitles, initialSettings);
 
@@ -130,7 +132,8 @@ async function startContentScript(): Promise<void> {
       disposeAll();
       return;
     }
-    if (!controller.getSettings().practiceEnabled) {
+    const mode = controller.getSettings().mode;
+    if (mode === 'off') {
       return;
     }
     if (isEditableTarget(event.target)) {
@@ -139,6 +142,10 @@ async function startContentScript(): Promise<void> {
 
     const command = mapKeyEventToCommand(event);
     if (!command) {
+      return;
+    }
+    // In Watch mode, only intercept alignment nudges so Netflix controls work normally
+    if (mode === 'watch' && command.kind !== 'NUDGE_ALIGNMENT') {
       return;
     }
 
@@ -158,6 +165,7 @@ async function startContentScript(): Promise<void> {
     retryTimers.length = 0;
     window.removeEventListener('keydown', handleKeyDown, true);
     detector.dispose();
+    overlay.dispose();
     player.dispose();
     subtitles.dispose();
     controller.dispose();
@@ -219,6 +227,7 @@ async function startContentScript(): Promise<void> {
       disposeAll();
       return;
     }
+    overlay.render(snapshot);
     const message: ExtensionMessage = { type: 'STATE_SNAPSHOT', snapshot };
     try {
       chrome.runtime.sendMessage(message).catch((error: unknown) => {

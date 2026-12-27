@@ -8,6 +8,8 @@ import {
 import { listEpisodesBySeason, listSeasons } from '../../domain/episodeCatalog';
 import {
   DEFAULT_SETTINGS,
+  isExtensionMode,
+  type ExtensionMode,
   type PracticeSnapshot,
   type Settings,
   type SyncStatus,
@@ -30,7 +32,7 @@ function requireElement<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-const elPracticeToggle = requireElement<HTMLInputElement>('toggle-practice');
+const elModeButtons = [...document.querySelectorAll<HTMLButtonElement>('.mode-btn')];
 const elEpisodeBadge = requireElement<HTMLElement>('episode-badge');
 const elSyncStatus = requireElement<HTMLElement>('sync-status');
 const elErrorBanner = requireElement<HTMLElement>('error-banner');
@@ -39,6 +41,7 @@ const elEpisodeSelect = requireElement<HTMLSelectElement>('episode-select');
 const elLoadEpisodeBtn = requireElement<HTMLButtonElement>('btn-load-episode');
 
 const elFragmentHidden = requireElement<HTMLElement>('fragment-hidden');
+const elHiddenHint = requireElement<HTMLElement>('hidden-hint');
 const elFragmentRevealed = requireElement<HTMLElement>('fragment-revealed');
 const elFallbackRow = requireElement<HTMLElement>('fallback-badge-row');
 const elFragmentLines = requireElement<HTMLElement>('fragment-lines');
@@ -51,9 +54,14 @@ const elNudgeDownBtn = requireElement<HTMLButtonElement>('btn-nudge-down');
 const elPrevBtn = requireElement<HTMLButtonElement>('btn-prev');
 const elRepeatBtn = requireElement<HTMLButtonElement>('btn-repeat');
 const elNextBtn = requireElement<HTMLButtonElement>('btn-next');
+const elOverlayToggle = requireElement<HTMLInputElement>('toggle-overlay');
+const elShowSpeakerToggle = requireElement<HTMLInputElement>('toggle-speaker');
 const elAutoPauseToggle = requireElement<HTMLInputElement>('toggle-autopause');
 const elHideTextToggle = requireElement<HTMLInputElement>('toggle-hide-text');
-const elShowSpeakerToggle = requireElement<HTMLInputElement>('toggle-speaker');
+const elRowAutoPause = requireElement<HTMLElement>('row-autopause');
+const elRowHideText = requireElement<HTMLElement>('row-hide-text');
+const elSpeedBlock = requireElement<HTMLElement>('speed-block');
+const elBufferBlock = requireElement<HTMLElement>('buffer-block');
 const elSpeedButtons = [...document.querySelectorAll<HTMLButtonElement>('.speed-btn')];
 const elBufferSlider = requireElement<HTMLInputElement>('buffer-slider');
 const elBufferValue = requireElement<HTMLOutputElement>('buffer-value');
@@ -78,7 +86,6 @@ function isEditableOrInteractiveForEnter(target: EventTarget | null, key: string
   if (target.isContentEditable || target.closest('[contenteditable="true"]') !== null) {
     return true;
   }
-  // Allow native Enter activation on focused buttons and disclosure summaries
   if (key === 'enter' && (tag === 'BUTTON' || tag === 'SUMMARY')) {
     return true;
   }
@@ -140,15 +147,37 @@ function populateEpisodes(season: number): void {
 
 function renderSettings(settings: Settings): void {
   currentSettings = { ...settings };
-  elPracticeToggle.checked = settings.practiceEnabled;
+  const isPractice = settings.mode === 'practice';
+  const isOff = settings.mode === 'off';
+
+  for (const button of elModeButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === settings.mode));
+  }
+
+  elOverlayToggle.checked = settings.showOverlay;
+  elShowSpeakerToggle.checked = settings.showSpeaker;
   elAutoPauseToggle.checked = settings.autoPause;
   elHideTextToggle.checked = settings.hideText;
-  elShowSpeakerToggle.checked = settings.showSpeaker;
   elBufferSlider.value = String(settings.endBufferMs);
   elBufferValue.textContent = `${settings.endBufferMs} ms`;
 
+  // Disable practice-only controls when in Watch or Off mode
+  elPrevBtn.disabled = !isPractice;
+  elRepeatBtn.disabled = !isPractice;
+  elNextBtn.disabled = !isPractice;
+  elAutoPauseToggle.disabled = !isPractice;
+  elHideTextToggle.disabled = !isPractice;
+  elBufferSlider.disabled = !isPractice;
+  elRowAutoPause.classList.toggle('is-disabled', !isPractice);
+  elRowHideText.classList.toggle('is-disabled', !isPractice);
+  elSpeedBlock.classList.toggle('is-disabled', !isPractice);
+  elBufferBlock.classList.toggle('is-disabled', !isPractice);
+  elNudgeUpBtn.disabled = isOff;
+  elNudgeDownBtn.disabled = isOff;
+
   for (const button of elSpeedButtons) {
     const rate = Number.parseFloat(button.dataset.rate ?? '1');
+    button.disabled = !isPractice;
     button.setAttribute('aria-pressed', String(Math.abs(rate - settings.playbackRate) < 0.001));
   }
 }
@@ -161,6 +190,8 @@ function renderDisconnectedState(): void {
   elSyncStatus.textContent = 'Open Friends on Netflix';
   elErrorBanner.hidden = true;
   elFragmentHidden.hidden = false;
+  elHiddenHint.textContent = 'Open a Friends episode on Netflix to start.';
+  elRevealBtn.hidden = true;
   elFragmentRevealed.hidden = true;
   elAlignmentIndicator.textContent = 'Line — / —';
 }
@@ -192,35 +223,56 @@ function renderSnapshot(snapshot: PracticeSnapshot): void {
     elErrorBanner.hidden = true;
   }
 
+  const { mode, hideText, showSpeaker } = snapshot.settings;
+
+  if (mode === 'off') {
+    elFragmentHidden.hidden = false;
+    elFragmentRevealed.hidden = true;
+    elRevealBtn.hidden = true;
+    elHiddenHint.textContent = 'Subtitles restored to Netflix native.';
+    elAlignmentIndicator.textContent =
+      snapshot.totalLines > 0 ? `Line — / ${snapshot.totalLines}` : 'Line — / —';
+    return;
+  }
+
   const fragment = snapshot.currentFragment;
   if (!fragment) {
-    elFragmentHidden.hidden = !snapshot.settings.hideText;
-    elFragmentRevealed.hidden = snapshot.settings.hideText;
-    elFallbackRow.hidden = true;
-    elFragmentLines.innerHTML = '';
-    if (!snapshot.settings.hideText) {
+    if (mode === 'watch' || !hideText) {
+      elFragmentHidden.hidden = true;
+      elFragmentRevealed.hidden = false;
+      elFallbackRow.hidden = true;
+      elHideBtn.hidden = true;
+      elFragmentLines.innerHTML = '';
       const placeholder = document.createElement('p');
       placeholder.className = 'hidden-hint';
       placeholder.textContent = 'Waiting for subtitle cues...';
       elFragmentLines.appendChild(placeholder);
+    } else {
+      elFragmentHidden.hidden = false;
+      elFragmentRevealed.hidden = true;
+      elRevealBtn.hidden = false;
+      elHiddenHint.textContent = 'Hidden for dictation — press V to reveal';
     }
     elAlignmentIndicator.textContent =
       snapshot.totalLines > 0 ? `Line — / ${snapshot.totalLines}` : 'Line — / —';
     return;
   }
 
-  const showText = snapshot.isRevealed || !snapshot.settings.hideText;
+  const showText = mode === 'watch' || snapshot.isRevealed || !hideText;
   elFragmentHidden.hidden = showText;
   elFragmentRevealed.hidden = !showText;
-  elHideBtn.hidden = !snapshot.settings.hideText;
+  elRevealBtn.hidden = mode !== 'practice';
+  elHideBtn.hidden = mode !== 'practice' || !hideText;
 
-  if (showText) {
+  if (!showText) {
+    elHiddenHint.textContent = 'Hidden for dictation — press V to reveal';
+  } else {
     elFallbackRow.hidden = !fragment.isFallback;
     elFragmentLines.innerHTML = '';
     for (const line of snapshot.displayLines) {
       const p = document.createElement('p');
       p.className = 'fragment-line';
-      if (snapshot.settings.showSpeaker && line.speaker) {
+      if (showSpeaker && line.speaker) {
         const speaker = document.createElement('span');
         speaker.className = 'speaker-label';
         speaker.textContent = `${line.speaker}:`;
@@ -356,8 +408,25 @@ function wireEvents(): void {
     void handleManualLoad();
   });
 
-  elPracticeToggle.addEventListener('change', () => {
-    void updateSettings({ practiceEnabled: elPracticeToggle.checked });
+  for (const button of elModeButtons) {
+    button.addEventListener('click', () => {
+      const mode = button.dataset.mode;
+      if (isExtensionMode(mode)) {
+        const nextMode: ExtensionMode = mode;
+        void updateSettings({
+          mode: nextMode,
+          practiceEnabled: nextMode === 'practice',
+        });
+      }
+    });
+  }
+
+  elOverlayToggle.addEventListener('change', () => {
+    void updateSettings({ showOverlay: elOverlayToggle.checked });
+  });
+
+  elShowSpeakerToggle.addEventListener('change', () => {
+    void updateSettings({ showSpeaker: elShowSpeakerToggle.checked });
   });
 
   elAutoPauseToggle.addEventListener('change', () => {
@@ -366,10 +435,6 @@ function wireEvents(): void {
 
   elHideTextToggle.addEventListener('change', () => {
     void updateSettings({ hideText: elHideTextToggle.checked });
-  });
-
-  elShowSpeakerToggle.addEventListener('change', () => {
-    void updateSettings({ showSpeaker: elShowSpeakerToggle.checked });
   });
 
   for (const button of elSpeedButtons) {
@@ -420,10 +485,10 @@ function wireEvents(): void {
     void sendCommand({ kind: 'NUDGE_ALIGNMENT', delta: 1 });
   });
 
-  // Dual-focus keyboard shortcuts: forward practice shortcuts from Side Panel to Netflix tab
+  // Dual-focus keyboard shortcuts matching content script mode rules
   window.addEventListener('keydown', (event: KeyboardEvent) => {
-    const practiceEnabled = currentSnapshot?.settings.practiceEnabled ?? currentSettings.practiceEnabled;
-    if (!practiceEnabled) {
+    const mode = currentSnapshot?.settings.mode ?? currentSettings.mode;
+    if (mode === 'off') {
       return;
     }
 
@@ -434,6 +499,9 @@ function wireEvents(): void {
 
     const command = mapShortcut(event);
     if (!command) {
+      return;
+    }
+    if (mode === 'watch' && command.kind !== 'NUDGE_ALIGNMENT') {
       return;
     }
 

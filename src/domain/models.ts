@@ -1,5 +1,7 @@
 export type EpisodePart = 1 | 2;
 
+export type ExtensionMode = 'practice' | 'watch' | 'off';
+
 export interface EpisodeRef {
   episodeId: string;
   season: number;
@@ -42,19 +44,23 @@ export const MIN_END_BUFFER_MS = 0;
 export const MAX_END_BUFFER_MS = 600;
 
 export interface Settings {
+  mode: ExtensionMode;
   practiceEnabled: boolean;
   hideText: boolean;
   autoPause: boolean;
   showSpeaker: boolean;
+  showOverlay: boolean;
   playbackRate: number;
   endBufferMs: number;
 }
 
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
+  mode: 'practice',
   practiceEnabled: true,
   hideText: true,
   autoPause: true,
   showSpeaker: false,
+  showOverlay: true,
   playbackRate: 1,
   endBufferMs: 200,
 });
@@ -88,6 +94,11 @@ export interface PracticeSnapshot {
   isRevealed: boolean;
   isPaused: boolean;
   isFullTrackLoaded: boolean;
+  isFragmentActiveNow: boolean;
+}
+
+export function isExtensionMode(value: unknown): value is ExtensionMode {
+  return value === 'practice' || value === 'watch' || value === 'off';
 }
 
 export function formatEpisodeId(season: number, episode: number): string {
@@ -110,11 +121,16 @@ export function normalizeSettings(partial?: Partial<Settings> | null): Settings 
       ? rawRate
       : DEFAULT_SETTINGS.playbackRate;
 
+  let mode: ExtensionMode = DEFAULT_SETTINGS.mode;
+  if (isExtensionMode(partial?.mode)) {
+    mode = partial.mode;
+  } else if (typeof partial?.practiceEnabled === 'boolean') {
+    mode = partial.practiceEnabled ? 'practice' : 'off';
+  }
+
   return {
-    practiceEnabled:
-      typeof partial?.practiceEnabled === 'boolean'
-        ? partial.practiceEnabled
-        : DEFAULT_SETTINGS.practiceEnabled,
+    mode,
+    practiceEnabled: mode === 'practice',
     hideText:
       typeof partial?.hideText === 'boolean'
         ? partial.hideText
@@ -127,6 +143,10 @@ export function normalizeSettings(partial?: Partial<Settings> | null): Settings 
       typeof partial?.showSpeaker === 'boolean'
         ? partial.showSpeaker
         : DEFAULT_SETTINGS.showSpeaker,
+    showOverlay:
+      typeof partial?.showOverlay === 'boolean'
+        ? partial.showOverlay
+        : DEFAULT_SETTINGS.showOverlay,
     playbackRate,
     endBufferMs:
       typeof partial?.endBufferMs === 'number'

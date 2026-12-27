@@ -14,10 +14,12 @@ import {
 describe('domain models and default settings', () => {
   it('defines expected DEFAULT_SETTINGS matching SPEC.md', () => {
     expect(DEFAULT_SETTINGS).toEqual({
+      mode: 'practice',
       practiceEnabled: true,
       hideText: true,
       autoPause: true,
       showSpeaker: false,
+      showOverlay: true,
       playbackRate: 1,
       endBufferMs: 200,
     });
@@ -38,7 +40,7 @@ describe('domain models and default settings', () => {
     expect(clampEndBufferMs(Number.NaN)).toBe(DEFAULT_SETTINGS.endBufferMs);
   });
 
-  it('normalizes partial or invalid settings cleanly', () => {
+  it('normalizes partial, legacy, or invalid settings cleanly', () => {
     expect(normalizeSettings()).toEqual(DEFAULT_SETTINGS);
     expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(
@@ -49,13 +51,28 @@ describe('domain models and default settings', () => {
         endBufferMs: 750,
       }),
     ).toEqual({
+      mode: 'off',
       practiceEnabled: false,
       hideText: true,
       autoPause: true,
       showSpeaker: true,
+      showOverlay: true,
       playbackRate: 0.85,
       endBufferMs: 600,
     });
+
+    expect(
+      normalizeSettings({
+        mode: 'watch',
+        showOverlay: false,
+      }),
+    ).toEqual({
+      ...DEFAULT_SETTINGS,
+      mode: 'watch',
+      practiceEnabled: false,
+      showOverlay: false,
+    });
+
     expect(normalizeSettings({ playbackRate: -1 }).playbackRate).toBe(1);
     expect(normalizeSettings({ playbackRate: Number.POSITIVE_INFINITY }).playbackRate).toBe(1);
   });
@@ -90,10 +107,12 @@ describe('domain models and default settings', () => {
       isRevealed: false,
       isPaused: false,
       isFullTrackLoaded: true,
+      isFragmentActiveNow: true,
     };
 
     expect(snapshot.status).toBe('ready');
     expect(snapshot.currentFragment?.isFallback).toBe(false);
     expect(snapshot.displayLines[0]?.speaker).toBe('Joey');
+    expect(snapshot.isFragmentActiveNow).toBe(true);
   });
 });

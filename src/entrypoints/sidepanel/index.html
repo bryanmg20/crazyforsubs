@@ -12,10 +12,17 @@
       <header class="header">
         <div class="header-top">
           <h1 class="app-title">CrazyForSubs</h1>
-          <label class="switch-label" for="toggle-practice">
-            <span>Practice</span>
-            <input id="toggle-practice" class="switch-input" type="checkbox" role="switch" checked />
-          </label>
+          <div id="mode-group" class="mode-group" role="group" aria-label="Extension mode">
+            <button class="mode-btn" type="button" data-mode="practice" aria-pressed="true">
+              Practice
+            </button>
+            <button class="mode-btn" type="button" data-mode="watch" aria-pressed="false">
+              Watch
+            </button>
+            <button class="mode-btn" type="button" data-mode="off" aria-pressed="false">
+              Off
+            </button>
+          </div>
         </div>
 
         <div class="episode-row">
@@ -45,7 +52,7 @@
 
       <section class="fragment-card" aria-label="Current practice fragment">
         <div id="fragment-hidden" class="fragment-hidden">
-          <p class="hidden-hint">Hidden for dictation — press <kbd>V</kbd> to reveal</p>
+          <p id="hidden-hint" class="hidden-hint">Hidden for dictation — press <kbd>V</kbd> to reveal</p>
           <button id="btn-reveal" class="btn btn-primary" type="button">
             Reveal (<kbd>V</kbd>)
           </button>
@@ -98,21 +105,25 @@
         </div>
 
         <div class="toggles-group">
-          <label class="toggle-row" for="toggle-autopause">
-            <span>Auto-pause</span>
-            <input id="toggle-autopause" type="checkbox" checked />
-          </label>
-          <label class="toggle-row" for="toggle-hide-text">
-            <span>Hide text</span>
-            <input id="toggle-hide-text" type="checkbox" checked />
+          <label class="toggle-row" for="toggle-overlay">
+            <span>On-video subtitles</span>
+            <input id="toggle-overlay" type="checkbox" checked />
           </label>
           <label class="toggle-row" for="toggle-speaker">
             <span>Show speaker</span>
             <input id="toggle-speaker" type="checkbox" />
           </label>
+          <label id="row-autopause" class="toggle-row" for="toggle-autopause">
+            <span>Auto-pause</span>
+            <input id="toggle-autopause" type="checkbox" checked />
+          </label>
+          <label id="row-hide-text" class="toggle-row" for="toggle-hide-text">
+            <span>Hide text</span>
+            <input id="toggle-hide-text" type="checkbox" checked />
+          </label>
         </div>
 
-        <div class="control-block">
+        <div id="speed-block" class="control-block">
           <span class="control-label">Speed</span>
           <div id="speed-group" class="speed-group" role="group" aria-label="Playback speed">
             <button class="speed-btn" type="button" data-rate="0.75">0.75x</button>
@@ -122,7 +133,7 @@
           </div>
         </div>
 
-        <div class="control-block">
+        <div id="buffer-block" class="control-block">
           <div class="slider-header">
             <label class="control-label" for="buffer-slider">End buffer</label>
             <output id="buffer-value" for="buffer-slider">200 ms</output>
@@ -142,12 +153,12 @@
         <details class="disclosure">
           <summary>Keyboard shortcuts</summary>
           <ul class="shortcuts-list">
-            <li><kbd>R</kbd><span>Repeat current fragment</span></li>
-            <li><kbd>N</kbd> / <kbd>Enter</kbd><span>Next / Continue playback</span></li>
-            <li><kbd>B</kbd><span>Previous fragment</span></li>
-            <li><kbd>V</kbd><span>Reveal / Hide text</span></li>
-            <li><kbd>Shift</kbd> + <kbd>↑</kbd><span>Alignment -1 line</span></li>
-            <li><kbd>Shift</kbd> + <kbd>↓</kbd><span>Alignment +1 line</span></li>
+            <li><kbd>R</kbd><span>Repeat current fragment (Practice)</span></li>
+            <li><kbd>N</kbd> / <kbd>Enter</kbd><span>Next / Continue (Practice)</span></li>
+            <li><kbd>B</kbd><span>Previous fragment (Practice)</span></li>
+            <li><kbd>V</kbd><span>Reveal / Hide text (Practice)</span></li>
+            <li><kbd>Shift</kbd> + <kbd>↑</kbd><span>Alignment -1 line (Practice / Watch)</span></li>
+            <li><kbd>Shift</kbd> + <kbd>↓</kbd><span>Alignment +1 line (Practice / Watch)</span></li>
           </ul>
         </details>
       </footer>

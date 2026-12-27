@@ -1,8 +1,10 @@
 import { alignFragments, alignSingleFragment, nudgeAnchor } from '../domain/fragmentAligner';
 import {
   DEFAULT_SETTINGS,
+  isExtensionMode,
   normalizeSettings,
   type EpisodeRef,
+  type ExtensionMode,
   type PracticeFragment,
   type PracticeSnapshot,
   type Settings,
@@ -34,6 +36,7 @@ export class PracticeController {
   private isRevealed = false;
   private isPaused = true;
   private isFullTrackLoaded = false;
+  private isFragmentActiveNow = false;
   private subtitlesAvailability: SubtitleTrackAvailability = 'unknown';
 
   private lastAutoPausedFragmentId: string | null = null;
@@ -88,6 +91,14 @@ export class PracticeController {
   getSnapshot(): PracticeSnapshot {
     const currentFragment = this.getCurrentFragment();
     const displayLines = this.resolveDisplayLines(currentFragment);
+    const isRevealed =
+      this.settings.mode === 'watch'
+        ? true
+        : this.settings.mode === 'off'
+          ? false
+          : this.settings.hideText
+            ? this.isRevealed
+            : true;
 
     return {
       status: this.status,
@@ -103,9 +114,10 @@ export class PracticeController {
         : this.liveHistoryCursor,
       currentFragment,
       displayLines,
-      isRevealed: this.settings.hideText ? this.isRevealed : true,
+      isRevealed,
       isPaused: this.isPaused,
       isFullTrackLoaded: this.isFullTrackLoaded,
+      isFragmentActiveNow: this.isFragmentActiveNow,
     };
   }
 
@@ -168,6 +180,7 @@ export class PracticeController {
     this.fragments = [];
     this.currentFragmentIndex = -1;
     this.isFullTrackLoaded = false;
+    this.isFragmentActiveNow = false;
     this.liveHistory = [];
     this.liveHistoryCursor = -1;
     this.lastAutoPausedFragmentId = null;
@@ -176,12 +189,22 @@ export class PracticeController {
 
   updateSettings(patch: Partial<Settings>): Settings {
     const prev = this.settings;
-    this.settings = normalizeSettings({ ...prev, ...patch });
+    const merged: Partial<Settings> = { ...prev, ...patch };
 
-    if (prev.practiceEnabled !== this.settings.practiceEnabled) {
+    if (isExtensionMode(patch.mode)) {
+      merged.mode = patch.mode;
+      merged.practiceEnabled = patch.mode === 'practice';
+    } else if (typeof patch.practiceEnabled === 'boolean') {
+      merged.mode = patch.practiceEnabled ? 'practice' : 'off';
+      merged.practiceEnabled = patch.practiceEnabled;
+    }
+
+    this.settings = normalizeSettings(merged);
+
+    if (prev.mode !== this.settings.mode) {
       this.applyPracticeModeEffects();
     } else if (
-      this.settings.practiceEnabled &&
+      this.settings.mode === 'practice' &&
       prev.playbackRate !== this.settings.playbackRate
     ) {
       this.player.setPlaybackRate(this.settings.playbackRate);
@@ -195,8 +218,12 @@ export class PracticeController {
     return this.getSettings();
   }
 
+  setMode(mode: ExtensionMode): Settings {
+    return this.updateSettings({ mode, practiceEnabled: mode === 'practice' });
+  }
+
   setPracticeEnabled(enabled: boolean): Settings {
-    return this.updateSettings({ practiceEnabled: enabled });
+    return this.setMode(enabled ? 'practice' : 'off');
   }
 
   setPlaybackRate(rate: number): Settings {
@@ -338,9 +365,12 @@ export class PracticeController {
   }
 
   private applyPracticeModeEffects(): void {
-    if (this.settings.practiceEnabled) {
+    if (this.settings.mode === 'practice') {
       this.subtitles.setHidden(true);
       this.player.setPlaybackRate(this.settings.playbackRate);
+    } else if (this.settings.mode === 'watch') {
+      this.subtitles.setHidden(true);
+      this.player.setPlaybackRate(1);
     } else {
       this.subtitles.setHidden(false);
       this.player.setPlaybackRate(1);
@@ -383,7 +413,15 @@ export class PracticeController {
   }
 
   private handleLiveCue(cue: SubtitleCue | null): void {
-    if (this.isFullTrackLoaded || !cue) {
+    if (this.isFullTrackLoaded) {
+      return;
+    }
+
+    if (!cue) {
+      if (this.isFragmentActiveNow) {
+        this.isFragmentActiveNow = false;
+        this.emit();
+      }
       return;
     }
 
@@ -392,6 +430,7 @@ export class PracticeController {
       return;
     }
 
+    this.isFragmentActiveNow = true;
     this.subtitlesAvailability = 'available';
     if (this.episode && this.status === 'missing_subtitles') {
       this.status = 'ready';
@@ -446,7 +485,7 @@ export class PracticeController {
 
     // Check auto-pause against current fragment BEFORE advancing index on buffer tail
     if (
-      this.settings.practiceEnabled &&
+      this.settings.mode === 'practice' &&
       this.settings.autoPause &&
       !this.isPaused &&
       this.currentFragmentIndex >= 0
@@ -467,10 +506,21 @@ export class PracticeController {
     }
 
     const changed = this.syncCurrentFragmentToTime(timeMs);
+    const activeFrag = this.fragments[this.currentFragmentIndex] ?? null;
+    const activeWindowTail = Math.max(250, this.settings.endBufferMs);
+    const activeNow =
+      activeFrag !== null &&
+      timeMs >= activeFrag.startTime &&
+      timeMs <= activeFrag.endTime + activeWindowTail;
+    const activeChanged = activeNow !== this.isFragmentActiveNow;
+    this.isFragmentActiveNow = activeNow;
+
     if (changed) {
       if (this.settings.hideText) {
         this.isRevealed = false;
       }
+    }
+    if (changed || activeChanged) {
       this.emit();
     }
   }

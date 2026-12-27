@@ -285,4 +285,47 @@ describe('PracticeController', () => {
     subs.emitStatus('available');
     expect(controller.getSnapshot().status).toBe('ready');
   });
+
+  it('supports Watch mode (clean subtitles without auto-pause, 1.0x speed, active cue state)', async () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, {
+      ...DEFAULT_SETTINGS,
+      mode: 'practice',
+      playbackRate: 0.85,
+      autoPause: true,
+    });
+
+    controller.setEpisodeData(EPISODE, LINES);
+    subs.emitFullTrack(CUES);
+
+    controller.setMode('watch');
+    expect(subs.hidden).toBe(true);
+    expect(player.playbackRate).toBe(1);
+    expect(controller.getSnapshot().isRevealed).toBe(true);
+
+    await player.play();
+    player.emitTime(1500);
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(true);
+
+    // Past fragment 0 end + buffer -> does NOT auto-pause in Watch mode
+    player.emitTime(2800);
+    expect(player.pauseCalls).toBe(0);
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(false);
+
+    // Enters fragment 1 -> active again
+    player.emitTime(4200);
+    expect(controller.getSnapshot().currentFragmentIndex).toBe(1);
+    expect(controller.getSnapshot().isFragmentActiveNow).toBe(true);
+
+    // Off restores native Netflix captions at 1.0x
+    controller.setMode('off');
+    expect(subs.hidden).toBe(false);
+    expect(player.playbackRate).toBe(1);
+
+    // Returning to Practice re-applies configured speed and hides native captions
+    controller.setMode('practice');
+    expect(subs.hidden).toBe(true);
+    expect(player.playbackRate).toBe(0.85);
+  });
 });

@@ -65,8 +65,12 @@ To prevent mid-sentence ("mocho") pauses:
 - **Low-confidence fallback (DVD vs. Netflix cuts):** If no candidate in the local window meets the similarity threshold (e.g., a cut scene or improvised line), display the cleaned Netflix fragment text with a subtle `Netflix fallback` indicator without corrupting the script pointer.
 - **Manual Re-anchoring:** If alignment drifts, the user can nudge the script pointer `-1` or `+1` line (`Shift + ↑` / `Shift + ↓` or Side Panel buttons), shifting the anchor from `startLineIndex`; subsequent fragments continue matching from the new anchor.
 
-### UF-5: Fragment Practice Workflow (Dictation & Shadowing)
-- **Practice Mode toggle:** ON/OFF in the Side Panel. When OFF, native Netflix captions are restored, keyboard shortcuts are not intercepted, and `video.playbackRate` is reset to `1.0x` (re-applying the configured practice speed when turned back ON).
+### UF-5: Extension Modes & Fragment Practice Workflow (Dictation, Shadowing & Watch)
+- **3-Way Mode selector (`Practice` | `Watch` | `Off`):**
+  - **Practice:** Hides native Netflix captions, enables fragment auto-pause and keyboard shortcuts, applies configured practice speed, and supports dictation (hidden text until revealed) or shadowing.
+  - **Watch:** Hides native Netflix captions and displays clean `livesinabox.com` subtitles directly on the video (at the original bottom-center position, including fullscreen) with **no** auto-pause, `1.0x` playback speed, and only `Shift + ↑` / `Shift + ↓` alignment nudging active.
+  - **Off:** Restores native Netflix captions, hides the custom overlay, does not intercept keyboard shortcuts, and resets `video.playbackRate` to `1.0x`.
+- **On-Video Subtitle Overlay (`showOverlay`, default ON):** Renders the clean `livesinabox.com` fragment in an isolated Shadow DOM overlay at the bottom-center of the Netflix player (continuously during active cues in `Watch` mode, and when revealed / when `Hide text` is OFF in `Practice` mode).
 - **Reliable seeking:** Seeking (`Repeat`, `Previous`, `Next`) uses Netflix's internal player `seek(ms)` API via the `MAIN`-world bridge, falling back to `<video>.currentTime`.
 - **Text Visibility:**
   - **Hidden (Dictation — default):** Fragment text is hidden while playing and when paused; user clicks **Reveal** or presses `V` to inspect the `livesinabox.com` text.
@@ -83,7 +87,7 @@ To prevent mid-sentence ("mocho") pauses:
 
 ## 3. Keyboard Shortcuts
 
-Active **only** when Practice Mode is ON and focus is not inside an editable input field. Shortcuts work with focus in **either** the Netflix tab or the Chrome Side Panel (the Side Panel forwards shortcut events to the active Netflix tab):
+Active in **Practice** mode (in **Watch** mode only `Shift + ArrowUp` / `Shift + ArrowDown` are intercepted; in **Off** mode none are intercepted) when focus is not inside an editable input field. Shortcuts work with focus in **either** the Netflix tab or the Chrome Side Panel (the Side Panel forwards shortcut events to the active Netflix tab):
 
 | Key | Action |
 | :--- | :--- |
@@ -104,7 +108,7 @@ Opened by clicking the extension toolbar icon (`openPanelOnActionClick: true`).
 
 ### Layout (top to bottom)
 1. **Header:**
-   - App title (`CrazyForSubs`) + Master **Practice Mode** toggle (ON/OFF).
+   - App title (`CrazyForSubs`) + 3-way **Mode** selector (`Practice` | `Watch` | `Off`).
    - Detected episode badge (e.g., `S01E01 · The One Where Monica Gets a Roommate`) + sync status (`Ready`, `Loading...`, `Enable English subtitles in Netflix`, `Open Friends on Netflix`).
    - Collapsible manual episode selector (Season 1–10 / Episode) as fallback.
 2. **Fragment Card (main area):**
@@ -113,9 +117,10 @@ Opened by clicking the extension toolbar icon (`openPanelOnActionClick: true`).
    - Subtle alignment indicator (`Line 42 / 318`) with `-1` / `+1` nudge buttons.
 3. **Playback Controls:**
    - `Prev (B)` · `Repeat (R)` · `Next (N)`
-   - Toggle: **Auto-pause** (ON/OFF)
-   - Toggle: **Hide text** (ON/OFF)
+   - Toggle: **On-video subtitles** (ON/OFF)
    - Toggle: **Show speaker** (ON/OFF)
+   - Toggle: **Auto-pause** (ON/OFF, Practice mode)
+   - Toggle: **Hide text** (ON/OFF, Practice mode)
    - **Speed:** `0.75x` | `0.85x` | `0.9x` | `1.0x`
    - **End buffer:** slider `0 ms – 600 ms` (default `200 ms`)
 4. **Footer:**
@@ -141,7 +146,7 @@ CrazyForSubs isolates pure dictation/transcript logic from Chrome and Netflix AP
 
 ## 6. Persistence (`chrome.storage.local`)
 
-- `settings`: `{ practiceEnabled, hideText, autoPause, showSpeaker, playbackRate, endBufferMs }`
+- `settings`: `{ mode, practiceEnabled, hideText, autoPause, showSpeaker, showOverlay, playbackRate, endBufferMs }`
 - `transcriptCache:<episodeId>`: `{ episodeId, title, lines, fetchedAt, lastAccessedAt }` (cached parsed lines per episode to avoid repeated network requests to `livesinabox.com`, capped at the **30 most recently accessed episodes** via LRU eviction to stay well within Chrome's 10 MB `chrome.storage.local` quota).
 
 ---
