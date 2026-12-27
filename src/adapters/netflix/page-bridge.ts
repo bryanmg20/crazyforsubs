@@ -11,6 +11,7 @@ import {
 } from './netflixMetadataParser';
 import {
   extractTtmlDocumentsFromBinary,
+  isConflictingSubtitleTrack,
   isEnglishTtml,
   parseTtml,
   parseWebVtt,
@@ -346,7 +347,16 @@ if (!win.__crazyForSubsBridgeInstalled) {
     }
     const videoId = getVideoIdFromUrl();
     if (videoId === cachedVideoId && cachedCues.length > 0) {
-      cachedCues = mergeCues(cachedCues, cues);
+      // Ignore pre-fetched next-episode subtitle payloads whose cues overlap our current
+      // episode's timestamps with unrelated dialogue.
+      if (isConflictingSubtitleTrack(cachedCues, cues)) {
+        return;
+      }
+      const merged = mergeCues(cachedCues, cues);
+      if (merged.length === cachedCues.length) {
+        return;
+      }
+      cachedCues = merged;
     } else {
       cachedVideoId = videoId;
       cachedCues = cues;
@@ -412,9 +422,11 @@ if (!win.__crazyForSubsBridgeInstalled) {
       return;
     }
 
-    // Check WebVTT delivered as ArrayBuffer
-    const decoded = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
-    if (/^\uFEFF?\s*WEBVTT\b/i.test(decoded)) {
+    // Fast header-only check for WebVTT delivered as ArrayBuffer (avoids full-buffer decode on media chunks)
+    const headerSlice = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 32));
+    const headerText = new TextDecoder('utf-8', { fatal: false }).decode(headerSlice);
+    if (/^\uFEFF?\s*WEBVTT\b/i.test(headerText)) {
+      const decoded = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
       publishCues(parseWebVtt(decoded), 'webvtt', url);
     }
   };
@@ -446,6 +458,12 @@ if (!win.__crazyForSubsBridgeInstalled) {
     try {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const contentType = response.headers.get('content-type') ?? '';
+      const isIgnoredMediaOrAsset =
+        /^(?:video|audio|image|font)\//i.test(contentType) ||
+        /javascript|text\/css|text\/html/i.test(contentType);
+      if (isIgnoredMediaOrAsset) {
+        return response;
+      }
       const contentLength = Number.parseInt(response.headers.get('content-length') ?? '0', 10);
       const isSmallEnoughForSubs =
         !Number.isFinite(contentLength) || contentLength === 0 || contentLength <= MAX_SUBTITLE_BINARY_BYTES;
@@ -592,6 +610,7 @@ if (!win.__crazyForSubsBridgeInstalled) {
       });
 
       if (
+        msg.includeCues &&
         cachedCues.length > 0 &&
         (!metadata.videoId || !cachedVideoId || metadata.videoId === cachedVideoId)
       ) {

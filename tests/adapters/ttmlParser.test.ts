@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractTtmlDocumentsFromBinary,
+  isConflictingSubtitleTrack,
   isEnglishTtml,
   parseTtml,
   parseTtmlTimestampMs,
@@ -120,5 +121,33 @@ describe('ttmlParser', () => {
       { startTime: 12500, endTime: 15000, text: 'My eye is a 100% better.' },
       { startTime: 65000, endTime: 67250, text: 'Really?' },
     ]);
+  });
+
+  it('detects pre-fetched next-episode subtitle tracks while allowing sequential segments', () => {
+    const currentEpisode = [
+      { startTime: 1000, endTime: 3000, text: 'Hey Stanley, your leading man is here!' },
+      { startTime: 4000, endTime: 6500, text: 'Slight change of plans. We shut down.' },
+      { startTime: 7000, endTime: 9500, text: "It's a money thing, we don't have any." },
+      { startTime: 10000, endTime: 12000, text: "You're kidding right?" },
+    ];
+
+    // Sequential STPP chunk for the same episode does NOT conflict
+    const nextChunkSameEpisode = [
+      { startTime: 13000, endTime: 15000, text: "It's probably just temporary." },
+      { startTime: 16000, endTime: 18000, text: 'Hang out? How long?' },
+    ];
+    expect(isConflictingSubtitleTrack(currentEpisode, nextChunkSameEpisode)).toBe(false);
+
+    // Same episode re-fetched (identical text) does NOT conflict
+    expect(isConflictingSubtitleTrack(currentEpisode, currentEpisode)).toBe(false);
+
+    // Pre-fetched next episode (overlapping timestamps, unrelated dialogue) DOES conflict
+    const prefetchedNextEpisode = [
+      { startTime: 1200, endTime: 3200, text: "I'M GOING TO BE A MILLIONAIRE!" },
+      { startTime: 4200, endTime: 6200, text: "LOOK, I DON'T HAVE IT ALL WORKED OUT YET" },
+      { startTime: 7200, endTime: 9200, text: 'COME ON, IDENTICAL HANDS.' },
+      { startTime: 10200, endTime: 12200, text: 'AGAIN I MUST GO BACK TO... HOW?' },
+    ];
+    expect(isConflictingSubtitleTrack(currentEpisode, prefetchedNextEpisode)).toBe(true);
   });
 });

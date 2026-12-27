@@ -6,26 +6,28 @@ import {
 } from './bridgeProtocol';
 
 const BRIDGE_SEEK_TIMEOUT_MS = 250;
-const VIDEO_POLL_INTERVAL_MS = 500;
-const RAF_EMIT_MIN_DELTA_MS = 30;
+const VIDEO_POLL_INTERVAL_MS = 1000;
+const PLAYBACK_TICK_INTERVAL_MS = 50;
 
 export class NetflixPlayerAdapter implements PlayerPort {
   private video: HTMLVideoElement | null = null;
   private playbackRate = 1;
   private seekCounter = 0;
-  private rafId: number | null = null;
+  private tickTimer: number | null = null;
   private lastEmittedTimeMs = -1;
 
   private readonly timeHandlers = new Set<(timeMs: number) => void>();
   private readonly playStateHandlers = new Set<(isPaused: boolean) => void>();
   private readonly pendingSeeks = new Map<string, (ok: boolean) => void>();
 
-  private readonly observer: MutationObserver;
   private readonly pollTimer: number;
 
   private readonly emitTime = (force: boolean): void => {
+    if (this.timeHandlers.size === 0) {
+      return;
+    }
     const ms = this.getCurrentTimeMs();
-    if (!force && Math.abs(ms - this.lastEmittedTimeMs) < RAF_EMIT_MIN_DELTA_MS) {
+    if (!force && Math.abs(ms - this.lastEmittedTimeMs) < PLAYBACK_TICK_INTERVAL_MS - 10) {
       return;
     }
     this.lastEmittedTimeMs = ms;
@@ -42,35 +44,32 @@ export class NetflixPlayerAdapter implements PlayerPort {
     this.emitTime(true);
   };
 
-  private readonly tickRaf = (): void => {
-    this.rafId = null;
-    if (!this.video || this.video.paused) {
+  private readonly startTick = (): void => {
+    if (this.tickTimer !== null || !this.video || this.video.paused) {
       return;
     }
-    this.emitTime(false);
-    this.rafId = window.requestAnimationFrame(this.tickRaf);
+    this.tickTimer = window.setInterval(() => {
+      if (!this.video || !this.video.isConnected || this.video.paused) {
+        this.stopTick();
+        return;
+      }
+      this.emitTime(false);
+    }, PLAYBACK_TICK_INTERVAL_MS);
   };
 
-  private readonly startRaf = (): void => {
-    if (this.rafId !== null || !this.video || this.video.paused) {
-      return;
-    }
-    this.rafId = window.requestAnimationFrame(this.tickRaf);
-  };
-
-  private readonly stopRaf = (): void => {
-    if (this.rafId !== null) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+  private readonly stopTick = (): void => {
+    if (this.tickTimer !== null) {
+      window.clearInterval(this.tickTimer);
+      this.tickTimer = null;
     }
   };
 
   private readonly handlePlayState = (): void => {
     const paused = this.isPaused();
     if (paused) {
-      this.stopRaf();
+      this.stopTick();
     } else {
-      this.startRaf();
+      this.startTick();
     }
     for (const handler of this.playStateHandlers) {
       handler(paused);
@@ -94,25 +93,23 @@ export class NetflixPlayerAdapter implements PlayerPort {
     window.addEventListener('message', this.handleWindowMessage);
     this.attachVideoIfChanged();
 
-    this.observer = new MutationObserver(() => {
-      this.attachVideoIfChanged();
-    });
-    if (document.documentElement) {
-      this.observer.observe(document.documentElement, { childList: true, subtree: true });
-    }
     this.pollTimer = window.setInterval(() => {
       this.attachVideoIfChanged();
     }, VIDEO_POLL_INTERVAL_MS);
   }
 
   getCurrentTimeMs(): number {
-    this.attachVideoIfChanged();
+    if (!this.video || !this.video.isConnected) {
+      this.attachVideoIfChanged();
+    }
     const current = this.video?.currentTime ?? 0;
     return Number.isFinite(current) ? Math.round(current * 1000) : 0;
   }
 
   isPaused(): boolean {
-    this.attachVideoIfChanged();
+    if (!this.video || !this.video.isConnected) {
+      this.attachVideoIfChanged();
+    }
     return this.video ? this.video.paused : true;
   }
 
@@ -169,7 +166,6 @@ export class NetflixPlayerAdapter implements PlayerPort {
   dispose(): void {
     window.removeEventListener('message', this.handleWindowMessage);
     window.clearInterval(this.pollTimer);
-    this.observer.disconnect();
     this.detachVideo();
     this.pendingSeeks.clear();
     this.timeHandlers.clear();
@@ -203,11 +199,15 @@ export class NetflixPlayerAdapter implements PlayerPort {
   }
 
   private attachVideoIfChanged(): void {
-    const candidate = document.querySelector<HTMLVideoElement>('video');
-    if (candidate === this.video) {
-      if (this.video && this.video.playbackRate !== this.playbackRate) {
+    if (this.video && this.video.isConnected) {
+      if (this.video.playbackRate !== this.playbackRate) {
         this.video.playbackRate = this.playbackRate;
       }
+      return;
+    }
+
+    const candidate = document.querySelector<HTMLVideoElement>('video');
+    if (candidate === this.video) {
       return;
     }
 
@@ -226,7 +226,7 @@ export class NetflixPlayerAdapter implements PlayerPort {
   }
 
   private detachVideo(): void {
-    this.stopRaf();
+    this.stopTick();
     if (!this.video) {
       return;
     }

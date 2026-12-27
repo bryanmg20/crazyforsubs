@@ -142,11 +142,16 @@ export function detectEpisodeFromSignals(
 
 export type EpisodeDetectionListener = (result: EpisodeDetectionResult) => void;
 
+const DOM_MUTATION_DEBOUNCE_MS = 250;
+const URL_POLL_INTERVAL_MS = 1500;
+
 export class NetflixEpisodeDetector {
   private lastUrl = '';
   private lastEmittedKey = '';
   private lastResult: EpisodeDetectionResult | null = null;
   private latestMetadata: NetflixBridgeMetadata | null = null;
+  private isObservingDom = false;
+  private domDebounceTimer: number | null = null;
   private readonly listeners = new Set<EpisodeDetectionListener>();
 
   private readonly observer: MutationObserver;
@@ -185,18 +190,21 @@ export class NetflixEpisodeDetector {
     window.addEventListener('message', this.handleWindowMessage);
 
     this.observer = new MutationObserver(() => {
-      this.onNavigationMaybeChanged();
+      this.scheduleDomEvaluation();
     });
-    if (document.documentElement) {
-      this.observer.observe(document.documentElement, { childList: true, subtree: true });
-    }
 
     this.pollTimer = window.setInterval(() => {
-      this.onNavigationMaybeChanged();
-      if (extractVideoIdFromUrl(window.location.href)) {
-        this.requestMetadata();
+      const currentUrl = window.location.href;
+      if (currentUrl !== this.lastUrl) {
+        this.onNavigationMaybeChanged();
+        return;
       }
-    }, 1500);
+      // Only poll metadata while the current /watch/* episode is still unresolved
+      if (this.isUnresolvedWatchPage()) {
+        this.requestMetadata(false);
+        this.evaluate();
+      }
+    }, URL_POLL_INTERVAL_MS);
 
     this.onNavigationMaybeChanged();
   }
@@ -211,10 +219,11 @@ export class NetflixEpisodeDetector {
     };
   }
 
-  requestMetadata(): void {
+  requestMetadata(includeCues = false): void {
     const message: ContentToBridgeMessage = {
       source: CONTENT_SOURCE,
       type: 'METADATA_REQUEST',
+      includeCues,
     };
     window.postMessage(message, '*');
   }
@@ -224,9 +233,45 @@ export class NetflixEpisodeDetector {
     history.replaceState = this.originalReplaceState;
     window.removeEventListener('popstate', this.handlePopState);
     window.removeEventListener('message', this.handleWindowMessage);
-    this.observer.disconnect();
+    this.stopDomObserver();
     window.clearInterval(this.pollTimer);
     this.listeners.clear();
+  }
+
+  private isUnresolvedWatchPage(): boolean {
+    if (!extractVideoIdFromUrl(window.location.href)) {
+      return false;
+    }
+    return this.lastResult === null || this.lastResult.kind === 'unknown';
+  }
+
+  private startDomObserver(): void {
+    if (this.isObservingDom || !document.documentElement) {
+      return;
+    }
+    this.observer.observe(document.documentElement, { childList: true, subtree: true });
+    this.isObservingDom = true;
+  }
+
+  private stopDomObserver(): void {
+    if (this.domDebounceTimer !== null) {
+      window.clearTimeout(this.domDebounceTimer);
+      this.domDebounceTimer = null;
+    }
+    if (this.isObservingDom) {
+      this.observer.disconnect();
+      this.isObservingDom = false;
+    }
+  }
+
+  private scheduleDomEvaluation(): void {
+    if (this.domDebounceTimer !== null) {
+      return;
+    }
+    this.domDebounceTimer = window.setTimeout(() => {
+      this.domDebounceTimer = null;
+      this.onNavigationMaybeChanged();
+    }, DOM_MUTATION_DEBOUNCE_MS);
   }
 
   private onNavigationMaybeChanged(): void {
@@ -236,7 +281,12 @@ export class NetflixEpisodeDetector {
       this.latestMetadata = null;
       this.lastEmittedKey = '';
       this.lastResult = null;
-      this.requestMetadata();
+      if (extractVideoIdFromUrl(currentUrl)) {
+        this.startDomObserver();
+        this.requestMetadata(true);
+      } else {
+        this.stopDomObserver();
+      }
     }
     this.evaluate();
   }
@@ -286,6 +336,9 @@ export class NetflixEpisodeDetector {
 
     this.lastEmittedKey = key;
     this.lastResult = result;
+    if (result.kind === 'friends' || result.kind === 'not_friends') {
+      this.stopDomObserver();
+    }
     for (const listener of this.listeners) {
       listener(result);
     }

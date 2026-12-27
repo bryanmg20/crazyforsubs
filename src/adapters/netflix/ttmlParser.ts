@@ -190,8 +190,39 @@ export function parseTtml(xml: string): SubtitleCue[] {
   return cues;
 }
 
+function bufferMightContainTtml(buffer: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buffer);
+  const len = bytes.length;
+  // Fast byte-level scan for '<tt' or '<ns:tt' (case-insensitive) to avoid decoding
+  // binary audio/video MP4 segments into UTF-16 strings.
+  for (let i = 0; i < len - 2; i += 1) {
+    if (bytes[i] !== 0x3c) {
+      continue;
+    }
+    const maxOffset = Math.min(len - 2, i + 16);
+    for (let j = i + 1; j <= maxOffset; j += 1) {
+      const b = bytes[j];
+      if (b === 0x3e || b === 0x3c || b === 0x20 || b === 0x0a || b === 0x0d) {
+        break;
+      }
+      if (
+        (b === 0x74 || b === 0x54) &&
+        (bytes[j + 1] === 0x74 || bytes[j + 1] === 0x54) &&
+        (j === i + 1 || bytes[j - 1] === 0x3a)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function extractTtmlDocumentsFromBinary(buffer: ArrayBuffer): string[] {
   if (!buffer || buffer.byteLength < 40 || buffer.byteLength > MAX_SUBTITLE_BINARY_BYTES) {
+    return [];
+  }
+
+  if (!bufferMightContainTtml(buffer)) {
     return [];
   }
 
@@ -269,4 +300,75 @@ export function parseWebVtt(vtt: string): SubtitleCue[] {
 
   cues.sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime);
   return cues;
+}
+
+function cueWordSet(text: string): Set<string> {
+  const normalized = text
+    .toLowerCase()
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!normalized) {
+    return new Set();
+  }
+  return new Set(normalized.split(' '));
+}
+
+function cuesShareText(a: string, b: string): boolean {
+  const wordsA = cueWordSet(a);
+  const wordsB = cueWordSet(b);
+  if (wordsA.size === 0 || wordsB.size === 0) {
+    return false;
+  }
+  let shared = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) {
+      shared += 1;
+    }
+  }
+  const minSize = Math.min(wordsA.size, wordsB.size);
+  return shared / minSize >= 0.4;
+}
+
+/**
+ * Detects whether an incoming subtitle payload belongs to a different episode
+ * (e.g., Netflix pre-fetching the next episode's TTML near the end of the current one)
+ * rather than being a progressive STPP segment or duplicate of the current episode.
+ */
+export function isConflictingSubtitleTrack(
+  existing: readonly SubtitleCue[],
+  incoming: readonly SubtitleCue[],
+): boolean {
+  if (existing.length === 0 || incoming.length === 0) {
+    return false;
+  }
+
+  let overlappingCount = 0;
+  let matchingTextCount = 0;
+  let exStart = 0;
+
+  for (let i = 0; i < incoming.length; i += 1) {
+    const inc = incoming[i];
+    while (exStart < existing.length && existing[exStart].endTime <= inc.startTime) {
+      exStart += 1;
+    }
+
+    let overlapped = false;
+    let matchedText = false;
+    for (let k = exStart; k < existing.length && existing[k].startTime < inc.endTime; k += 1) {
+      overlapped = true;
+      if (!matchedText && cuesShareText(inc.text, existing[k].text)) {
+        matchedText = true;
+      }
+    }
+
+    if (overlapped) {
+      overlappingCount += 1;
+      if (matchedText) {
+        matchingTextCount += 1;
+      }
+    }
+  }
+
+  return overlappingCount >= 3 && matchingTextCount / overlappingCount < 0.25;
 }

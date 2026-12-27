@@ -3,6 +3,7 @@
   <h1>CrazyForSubs</h1>
   <p><strong>Zero-friction Chrome Extension (Manifest V3) for practicing English dictation and shadowing with <em>Friends</em> on Netflix.</strong></p>
   <p>
+    <img src="https://img.shields.io/badge/Status-In_Development-F59E0B?style=for-the-badge" alt="Status: In Development" />
     <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
     <img src="https://img.shields.io/badge/Chrome_MV3-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Chrome MV3" />
     <img src="https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white" alt="Vite" />
@@ -11,6 +12,9 @@
     <img src="https://img.shields.io/badge/CSS3-1572B6?style=for-the-badge&logo=css3&logoColor=white" alt="CSS3" />
   </p>
 </div>
+
+> [!WARNING]
+> **Active Development:** CrazyForSubs is currently in active development (pre-release). Features, alignment behavior, and UI may change frequently, and edge cases on Netflix are still being refined.
 
 ## Why CrazyForSubs?
 

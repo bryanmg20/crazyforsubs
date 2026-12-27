@@ -48,6 +48,7 @@ export type ContentToBridgeMessage =
   | {
       source: typeof CONTENT_SOURCE;
       type: 'METADATA_REQUEST';
+      includeCues?: boolean;
     };
 
 export function isBridgeMessage(value: unknown): value is BridgeToContentMessage {

@@ -209,7 +209,7 @@ async function startContentScript(): Promise<void> {
 
       lastLoadedEpisodeId = response.episode.episodeId;
       controller.setEpisodeData(response.episode, response.lines);
-      detector.requestMetadata();
+      detector.requestMetadata(true);
     } catch (error) {
       if (isContextInvalidatedError(error) || !isExtensionContextValid()) {
         disposeAll();
@@ -318,9 +318,9 @@ async function startContentScript(): Promise<void> {
   });
 
   // Trigger early metadata checks while Netflix's player finishes booting
-  detector.requestMetadata();
-  retryTimers.push(window.setTimeout(() => !disposed && detector.requestMetadata(), 300));
-  retryTimers.push(window.setTimeout(() => !disposed && detector.requestMetadata(), 1000));
+  detector.requestMetadata(true);
+  retryTimers.push(window.setTimeout(() => !disposed && detector.requestMetadata(true), 300));
+  retryTimers.push(window.setTimeout(() => !disposed && detector.requestMetadata(true), 1000));
 }
 
 void startContentScript();

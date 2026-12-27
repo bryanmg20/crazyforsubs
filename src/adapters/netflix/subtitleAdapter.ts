@@ -47,21 +47,34 @@ function extractTimedTextFromContainers(): string {
 }
 
 const MISSING_SUBTITLES_DELAY_MS = 5000;
-const DOM_POLL_INTERVAL_MS = 100;
+const DOM_POLL_INTERVAL_MS = 150;
+const DOM_MUTATION_DEBOUNCE_MS = 100;
+
+function computeCuesSignature(videoId: string | null, cues: readonly SubtitleCue[]): string {
+  if (cues.length === 0) {
+    return `${videoId ?? ''}:0`;
+  }
+  const first = cues[0];
+  const last = cues[cues.length - 1];
+  return `${videoId ?? ''}:${cues.length}:${first.startTime}:${last.startTime}:${last.endTime}`;
+}
 
 export class NetflixSubtitleAdapter implements SubtitleSourcePort {
   private hasFullTrack = false;
   private hasSeenAnyCue = false;
   private lastLiveText = '';
+  private lastFullTrackSignature = '';
   private hidden = false;
   private missingCheckTimer: number | null = null;
+  private domPollTimer: number | null = null;
+  private domDebounceTimer: number | null = null;
+  private isObservingDom = false;
 
   private readonly fullTrackHandlers = new Set<(cues: SubtitleCue[]) => void>();
   private readonly liveCueHandlers = new Set<(cue: SubtitleCue | null) => void>();
   private readonly statusHandlers = new Set<(status: SubtitleTrackAvailability) => void>();
 
   private readonly domObserver: MutationObserver;
-  private readonly domPollTimer: number;
 
   private readonly handleWindowMessage = (event: MessageEvent): void => {
     if (event.source !== window || !isBridgeMessage(event.data)) {
@@ -71,8 +84,14 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
     const msg = event.data;
     if (msg.type === 'TTML_CUES') {
       if (msg.cues.length > 0) {
+        const signature = computeCuesSignature(msg.videoId, msg.cues);
+        if (signature === this.lastFullTrackSignature) {
+          return;
+        }
+        this.lastFullTrackSignature = signature;
         this.hasFullTrack = true;
         this.hasSeenAnyCue = true;
+        this.stopDomFallback();
         this.clearMissingTimer();
         this.emitStatus('available');
         for (const handler of this.fullTrackHandlers) {
@@ -96,26 +115,10 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
     window.addEventListener('message', this.handleWindowMessage);
 
     this.domObserver = new MutationObserver(() => {
-      this.handleDomMutation();
+      this.scheduleDomMutationCheck();
     });
-    if (document.documentElement) {
-      this.domObserver.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-      });
-    }
 
-    this.domPollTimer = window.setInterval(() => {
-      if (this.hasFullTrack) {
-        return;
-      }
-      const video = document.querySelector<HTMLVideoElement>('video');
-      if (video && !video.paused) {
-        this.handleDomMutation();
-      }
-    }, DOM_POLL_INTERVAL_MS);
-
+    this.startDomFallback();
     this.scheduleMissingSubtitlesCheck();
   }
 
@@ -140,7 +143,9 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
     this.hasFullTrack = false;
     this.hasSeenAnyCue = false;
     this.lastLiveText = '';
+    this.lastFullTrackSignature = '';
     this.setHidden(this.hidden);
+    this.startDomFallback();
     this.scheduleMissingSubtitlesCheck();
   }
 
@@ -167,14 +172,61 @@ export class NetflixSubtitleAdapter implements SubtitleSourcePort {
 
   dispose(): void {
     window.removeEventListener('message', this.handleWindowMessage);
-    this.domObserver.disconnect();
-    window.clearInterval(this.domPollTimer);
+    this.stopDomFallback();
     this.clearMissingTimer();
     const existing = document.getElementById(HIDE_STYLE_ID);
     existing?.remove();
     this.fullTrackHandlers.clear();
     this.liveCueHandlers.clear();
     this.statusHandlers.clear();
+  }
+
+  private startDomFallback(): void {
+    if (!this.isObservingDom && document.documentElement) {
+      this.domObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      this.isObservingDom = true;
+    }
+    if (this.domPollTimer === null) {
+      this.domPollTimer = window.setInterval(() => {
+        if (this.hasFullTrack) {
+          this.stopDomFallback();
+          return;
+        }
+        const video = document.querySelector<HTMLVideoElement>('video');
+        if (video && !video.paused) {
+          this.handleDomMutation();
+        }
+      }, DOM_POLL_INTERVAL_MS);
+    }
+  }
+
+  private stopDomFallback(): void {
+    if (this.domDebounceTimer !== null) {
+      window.clearTimeout(this.domDebounceTimer);
+      this.domDebounceTimer = null;
+    }
+    if (this.isObservingDom) {
+      this.domObserver.disconnect();
+      this.isObservingDom = false;
+    }
+    if (this.domPollTimer !== null) {
+      window.clearInterval(this.domPollTimer);
+      this.domPollTimer = null;
+    }
+  }
+
+  private scheduleDomMutationCheck(): void {
+    if (this.hasFullTrack || this.domDebounceTimer !== null) {
+      return;
+    }
+    this.domDebounceTimer = window.setTimeout(() => {
+      this.domDebounceTimer = null;
+      this.handleDomMutation();
+    }, DOM_MUTATION_DEBOUNCE_MS);
   }
 
   private scheduleMissingSubtitlesCheck(): void {

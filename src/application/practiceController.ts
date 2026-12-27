@@ -402,17 +402,36 @@ export class PracticeController {
   }
 
   private handleFullTrack(cues: SubtitleCue[]): void {
-    this.rawCues = cues;
     if (cues.length === 0) {
       return;
     }
+    if (this.areCuesEqual(this.rawCues, cues)) {
+      return;
+    }
 
+    this.rawCues = cues;
     this.subtitlesAvailability = 'available';
     this.rebuildFullTrackFragments();
     if (this.episode) {
       this.status = 'ready';
     }
     this.emit();
+  }
+
+  private areCuesEqual(a: readonly SubtitleCue[], b: readonly SubtitleCue[]): boolean {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (
+        a[i].startTime !== b[i].startTime ||
+        a[i].endTime !== b[i].endTime ||
+        a[i].text !== b[i].text
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private rebuildFullTrackFragments(): void {
@@ -531,7 +550,7 @@ export class PracticeController {
   }
 
   private handleTimeUpdate(timeMs: number): void {
-    if (!this.isFullTrackLoaded || this.fragments.length === 0) {
+    if (this.settings.mode === 'off' || !this.isFullTrackLoaded || this.fragments.length === 0) {
       return;
     }
 

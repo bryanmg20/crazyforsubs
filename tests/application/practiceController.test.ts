@@ -505,4 +505,36 @@ describe('PracticeController', () => {
     expect(controller.getSnapshot().isFragmentActiveNow).toBe(false);
     expect(controller.getSnapshot().activeDisplayLines).toEqual([]);
   });
+
+  it('ignores identical full-track cue emissions to avoid redundant re-alignment', () => {
+    const player = new FakePlayer();
+    const subs = new FakeSubtitleSource();
+    const controller = new PracticeController(player, subs, { ...DEFAULT_SETTINGS });
+
+    controller.setEpisodeData(EPISODE, LINES);
+    const cues: SubtitleCue[] = [
+      { startTime: 1000, endTime: 2500, text: "There's nothing to tell!" },
+      { startTime: 3000, endTime: 4500, text: "He's just some guy I work with!" },
+    ];
+    subs.emitFullTrack(cues);
+
+    let emitCount = 0;
+    controller.subscribe(() => {
+      emitCount += 1;
+    });
+    // Initial subscribe call emits once
+    expect(emitCount).toBe(1);
+
+    // Re-emitting identical cues (cloned array) should be a no-op
+    subs.emitFullTrack(cues.map((c) => ({ ...c })));
+    expect(emitCount).toBe(1);
+
+    // Adding a genuinely new cue should rebuild and emit
+    subs.emitFullTrack([
+      ...cues,
+      { startTime: 5000, endTime: 7000, text: 'Come on, you are going out with him!' },
+    ]);
+    expect(emitCount).toBe(2);
+    expect(controller.getSnapshot().totalFragments).toBe(3);
+  });
 });
