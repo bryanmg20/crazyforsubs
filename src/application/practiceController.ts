@@ -656,7 +656,33 @@ export class PracticeController {
       }
     }
 
-    return result;
+    const normalize = (t: string): string =>
+      t
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+    // Suppress shorter/fallback lines already contained inside another active line
+    return result.filter((candidate, idx) => {
+      const normCandidate = normalize(candidate.text);
+      if (!normCandidate) {
+        return false;
+      }
+      for (let j = 0; j < result.length; j += 1) {
+        if (j === idx) {
+          continue;
+        }
+        const other = result[j];
+        const normOther = normalize(other.text);
+        if (normOther.length > normCandidate.length && normOther.includes(normCandidate)) {
+          // Prefer keeping the matched transcript line over a shorter overlapping fragment
+          if (candidate.index < 0 || other.index >= 0) {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
   }
 
   private syncCurrentFragmentToTime(timeMs: number): boolean {

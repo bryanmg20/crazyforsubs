@@ -112,4 +112,25 @@ describe('LoadEpisodeUseCase', () => {
     expect(storage.transcripts.has('S01E02')).toBe(false);
     expect(storage.transcripts.has('S02E07')).toBe(true);
   });
+
+  it('re-fetches and upgrades cached transcripts with missing or older parserVersion', async () => {
+    const storage = new InMemoryStorage();
+    await storage.saveTranscript({
+      episodeId: 'S01E01',
+      title: 'Old Cached Entry',
+      lines: [{ index: 0, speaker: 'Monica', text: 'Truncated old line' }],
+      fetchedAt: 10,
+      lastAccessedAt: 10,
+    });
+
+    const fetchEpisodeHtml = vi.fn(async () => SAMPLE_HTML);
+    const repo: TranscriptRepository = { fetchEpisodeHtml };
+    const useCase = new LoadEpisodeUseCase(repo, storage, () => 200);
+
+    const result = await useCase.execute({ season: 1, episode: 1 });
+    expect(result.fromCache).toBe(false);
+    expect(fetchEpisodeHtml).toHaveBeenCalledTimes(1);
+    expect(result.lines).toHaveLength(3);
+    expect((await storage.getTranscript('S01E01'))?.parserVersion).toBeTypeOf('number');
+  });
 });

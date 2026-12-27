@@ -90,7 +90,12 @@ function hasMultipleSpeakers(lines: readonly TranscriptLine[]): boolean {
   if (lines.length < 2) {
     return false;
   }
-  const speakers = new Set(lines.map((line) => line.speaker ?? `__anon_${line.index}`));
+  const speakers = new Set<string>();
+  for (const line of lines) {
+    if (line.speaker && line.speaker.trim()) {
+      speakers.add(line.speaker.trim().toLowerCase());
+    }
+  }
   return speakers.size >= 2;
 }
 

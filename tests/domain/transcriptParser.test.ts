@@ -151,4 +151,35 @@ describe('parseTranscriptHtml', () => {
       { index: 4, speaker: 'Dr. Miller', text: '1...2...3!' },
     ]);
   });
+
+  it('preserves full sentences across hard-wrapped 80-column HTML <p> lines', () => {
+    const html = `
+      <p>[Scene: Central Perk]</p>
+      <p><b>Rachel:</b> Y'know, I-I gotta tell ya, those eye drops are a miracle. My eye is a
+100% better.</p>
+      <p><b>Chandler:</b> I see, but once you get your first paycheck you'll be springing a big
+hotel suite, right? I mean, lead in a movie, they must be paying you a lot?</p>
+      <p><b>Joey:</b> Oh yeah! For every dollar Shutter Speed makes, one penny of it goes right
+in Joey's pocket.</p>
+      <p><b>Joey:</b> Did you not hear the plot of the movie? &quot;She's been dead for ten
+years.&quot; I'm gonna be a millionaire!</p>
+      <p><b>Ross:</b> I just wanna say good-bye to you guys <b>and</b> to see if you guys will
+place a little bet for me, huh? Twenty bucks on black 15.</p>
+    `;
+
+    const lines = parseTranscriptHtml(html);
+    expect(lines.map((l) => l.text)).toEqual([
+      "Y'know, I-I gotta tell ya, those eye drops are a miracle.",
+      'My eye is a 100% better.',
+      "I see, but once you get your first paycheck you'll be springing a big hotel suite, right?",
+      'I mean, lead in a movie, they must be paying you a lot?',
+      'Oh yeah!',
+      "For every dollar Shutter Speed makes, one penny of it goes right in Joey's pocket.",
+      'Did you not hear the plot of the movie?',
+      '"She\'s been dead for ten years."',
+      "I'm gonna be a millionaire!",
+      'I just wanna say good-bye to you guys and to see if you guys will place a little bet for me, huh?',
+      'Twenty bucks on black 15.',
+    ]);
+  });
 });

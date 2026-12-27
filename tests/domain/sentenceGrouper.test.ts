@@ -3,6 +3,7 @@ import {
   cleanNetflixCueText,
   endsSentence,
   groupCuesIntoFragments,
+  joinCueTextsDeduplicated,
 } from '../../src/domain/sentenceGrouper';
 import type { SubtitleCue } from '../../src/domain/models';
 
@@ -105,7 +106,7 @@ describe('groupCuesIntoFragments', () => {
 
   it('keeps genuinely overlapping dual-speaker cues as separate fragments', () => {
     const cues: SubtitleCue[] = [
-      { startTime: 1000, endTime: 4000, text: 'My eye is a 100% better' },
+      { startTime: 1000, endTime: 4000, text: 'My eye is a 100% better.' },
       { startTime: 1500, endTime: 2500, text: 'Really?' },
     ];
 
@@ -114,12 +115,49 @@ describe('groupCuesIntoFragments', () => {
     expect(fragments[0]).toMatchObject({
       startTime: 1000,
       endTime: 4000,
-      netflixText: 'My eye is a 100% better',
+      netflixText: 'My eye is a 100% better.',
     });
     expect(fragments[1]).toMatchObject({
       startTime: 1500,
       endTime: 2500,
       netflixText: 'Really?',
+    });
+  });
+
+  it('merges overlapping single-speaker roll-up CC cues without duplicating words', () => {
+    expect(
+      joinCueTextsDeduplicated(
+        'For every dollar',
+        'For every dollar Shutter Speed makes, one penny of it goes right',
+      ),
+    ).toBe('For every dollar Shutter Speed makes, one penny of it goes right');
+    expect(
+      joinCueTextsDeduplicated(
+        'one penny of it goes right',
+        "right in Joey's pocket.",
+      ),
+    ).toBe("one penny of it goes right in Joey's pocket.");
+
+    const rollUpCues: SubtitleCue[] = [
+      { startTime: 10000, endTime: 12000, text: 'For every dollar' },
+      {
+        startTime: 10500,
+        endTime: 13000,
+        text: 'For every dollar Shutter Speed makes, one penny of it goes right',
+      },
+      {
+        startTime: 12200,
+        endTime: 14200,
+        text: "right in Joey's pocket.",
+      },
+    ];
+
+    const fragments = groupCuesIntoFragments(rollUpCues);
+    expect(fragments).toHaveLength(1);
+    expect(fragments[0]).toMatchObject({
+      startTime: 10000,
+      endTime: 14200,
+      netflixText: "For every dollar Shutter Speed makes, one penny of it goes right in Joey's pocket.",
     });
   });
 });

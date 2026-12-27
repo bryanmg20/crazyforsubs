@@ -79,6 +79,7 @@ export interface CachedTranscript {
   lines: TranscriptLine[];
   fetchedAt: number;
   lastAccessedAt: number;
+  parserVersion?: number;
 }
 
 export interface PracticeSnapshot {

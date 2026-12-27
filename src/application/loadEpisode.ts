@@ -1,6 +1,6 @@
 import { findByEpisodeId, findBySeasonEpisode } from '../domain/episodeCatalog';
 import type { EpisodeRef, TranscriptLine } from '../domain/models';
-import { parseTranscriptHtml } from '../domain/transcriptParser';
+import { parseTranscriptHtml, TRANSCRIPT_PARSER_VERSION } from '../domain/transcriptParser';
 import type { StoragePort, TranscriptRepository } from './ports';
 
 export const MAX_CACHED_EPISODES = 30;
@@ -37,7 +37,11 @@ export class LoadEpisodeUseCase {
 
     const timestamp = this.now();
     const cached = await this.storage.getTranscript(episode.episodeId);
-    if (cached && cached.lines.length > 0) {
+    if (
+      cached &&
+      cached.lines.length > 0 &&
+      cached.parserVersion === TRANSCRIPT_PARSER_VERSION
+    ) {
       await this.storage.saveTranscript({
         ...cached,
         lastAccessedAt: timestamp,
@@ -62,6 +66,7 @@ export class LoadEpisodeUseCase {
       lines,
       fetchedAt: timestamp,
       lastAccessedAt: timestamp,
+      parserVersion: TRANSCRIPT_PARSER_VERSION,
     });
 
     await this.evictOverflow();

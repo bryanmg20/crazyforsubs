@@ -70,6 +70,49 @@ export function endsSentence(rawText: string): boolean {
   return true;
 }
 
+function normalizeToken(token: string): string {
+  return token.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+}
+
+export function joinCueTextsDeduplicated(existing: string, incoming: string): string {
+  const a = existing.trim();
+  const b = incoming.trim();
+  if (!a) return b;
+  if (!b) return a;
+
+  const lowerA = a.toLowerCase();
+  const lowerB = b.toLowerCase();
+
+  if (lowerB.startsWith(lowerA)) {
+    return b;
+  }
+  if (lowerA.endsWith(lowerB)) {
+    return a;
+  }
+
+  const tokensA = a.split(/\s+/);
+  const tokensB = b.split(/\s+/);
+  const maxOverlap = Math.min(tokensA.length, tokensB.length, 10);
+
+  for (let overlap = maxOverlap; overlap >= 1; overlap -= 1) {
+    let matches = true;
+    for (let i = 0; i < overlap; i += 1) {
+      const left = normalizeToken(tokensA[tokensA.length - overlap + i]);
+      const right = normalizeToken(tokensB[i]);
+      if (!left || left !== right) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      const suffix = tokensB.slice(overlap).join(' ');
+      return suffix ? `${a} ${suffix}` : a;
+    }
+  }
+
+  return `${a} ${b}`.replace(/\s+/g, ' ').trim();
+}
+
 export function groupCuesIntoFragments(cues: readonly SubtitleCue[]): PracticeFragment[] {
   const fragments: PracticeFragment[] = [];
   let buffer: SubtitleCue[] = [];
@@ -79,18 +122,18 @@ export function groupCuesIntoFragments(cues: readonly SubtitleCue[]): PracticeFr
       return;
     }
     const first = buffer[0];
-    const last = buffer[buffer.length - 1];
-    const joinedText = buffer
-      .map((cue) => cue.text)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const maxEnd = buffer.reduce((acc, cue) => Math.max(acc, cue.endTime), first.endTime);
+    let joinedText = '';
+    for (const cue of buffer) {
+      joinedText = joinCueTextsDeduplicated(joinedText, cue.text);
+    }
+    joinedText = joinedText.replace(/\s+/g, ' ').trim();
 
     if (joinedText) {
       fragments.push({
         id: `frag-${fragments.length}`,
         startTime: first.startTime,
-        endTime: last.endTime,
+        endTime: maxEnd,
         netflixText: joinedText,
         startLineIndex: null,
         endLineIndex: null,
@@ -116,11 +159,17 @@ export function groupCuesIntoFragments(cues: readonly SubtitleCue[]): PracticeFr
       const prev = buffer[buffer.length - 1];
       const bufferStart = buffer[0].startTime;
       const gapMs = cue.startTime - prev.endTime;
-      const nextDurationMs = cue.endTime - bufferStart;
+      const nextDurationMs = Math.max(cue.endTime, prev.endTime) - bufferStart;
+
+      // Only split overlapping cues when the previous cue ended a sentence or the new cue
+      // starts with a speaker dash — otherwise treat it as single-speaker progressive CC roll-up.
+      const isDistinctOverlap =
+        gapMs < OVERLAP_SPLIT_THRESHOLD_MS &&
+        (endsSentence(prev.text) || startsWithSpeakerDash(cue.text));
 
       if (
         gapMs > MAX_SILENCE_GAP_MS ||
-        gapMs < OVERLAP_SPLIT_THRESHOLD_MS ||
+        isDistinctOverlap ||
         startsWithSpeakerDash(cue.text) ||
         buffer.length >= MAX_CUES_PER_FRAGMENT ||
         nextDurationMs > MAX_FRAGMENT_DURATION_MS

@@ -1,5 +1,7 @@
 import type { TranscriptLine } from './models';
 
+export const TRANSCRIPT_PARSER_VERSION = 2;
+
 const NAMED_ENTITIES: Record<string, string> = {
   nbsp: ' ',
   amp: '&',
@@ -276,6 +278,13 @@ function extractBlocks(html: string): string[] {
   const dialogueStart = cleaned.search(/\[Scene\s*:|<(?:p|b|strong)[^>]*>\s*(?:Written by|Transcribed by)\s*:|(?:<b>|<strong>)\s*(?:Rachel|Ross|Monica|Chandler|Joey|Phoebe)\s*(?::\s*<\/(?:b|strong)>|<\/(?:b|strong)>\s*:)/i);
   if (dialogueStart > 0) {
     cleaned = cleaned.slice(dialogueStart);
+  }
+
+  // livesinabox.com hard-wraps HTML <p> paragraphs at ~80 columns with raw newlines.
+  // Collapse raw newlines into spaces BEFORE converting block tags/breaks into delimiters
+  // so wrapped sentences are never truncated mid-line.
+  if (/<(?:p|div|br|tr|li|h[1-6]|blockquote)\b/i.test(cleaned)) {
+    cleaned = cleaned.replace(/\r?\n|\r/g, ' ');
   }
 
   // Split on block-level HTML tags
